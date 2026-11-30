@@ -1,10 +1,13 @@
 package com.satori.qq.core;
 
 import com.satori.qq.Cfg;
+import com.satori.qq.L;
 import com.satori.qq.net.HttpServer;
 import com.satori.qq.net.WsConn;
 import com.satori.qq.qq.Convert;
+import com.satori.qq.qq.Media;
 import com.satori.qq.qq.QQClient;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Satori v1 hub: HTTP RPC in + WebSocket events out. QQ kernel ops stay below this layer.
@@ -20,7 +23,7 @@ import com.satori.qq.qq.QQClient;
  */
 public final class SatoriHub implements HttpServer.Handler {
     public static final String APP_NAME = "satori-qq";
-    public static final String APP_VERSION = "0.55.0";
+    public static final String APP_VERSION = "0.55.1";
 
     private final Cfg cfg;
     private final QQClient qq;
@@ -72,6 +75,16 @@ public final class SatoriHub implements HttpServer.Handler {
     public void start() {
         qq.setListener(inbound);
         monitor.start(new HttpServer(cfg, this));
+        // 模块自己的临时文件（上传、下载、截图、转码中间件）从前只在有人调 clean_cache 时
+        // 才收，长年不重启的 QQ 就会一直攒着。这里每小时收一次一小时前的，正常发送不受影响。
+        Workers.scheduler().scheduleWithFixedDelay(() -> {
+            try {
+                int deleted = Media.cleanTemp();
+                if (deleted > 0) L.i("temp media cleaned: " + deleted + " files");
+            } catch (Throwable t) {
+                L.e("temp media cleanup", t);
+            }
+        }, 0, 1, TimeUnit.HOURS);
     }
 
     @Override public boolean streams(String method, String path) { return routes.streams(method, path); }

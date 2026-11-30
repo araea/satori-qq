@@ -119,13 +119,13 @@ QQ 只能为当前登录号添加或撤销表态，因此 `reaction.delete` 传�
 | 消息读取 | `get_forward` / `chat_screenshot` | `chat_screenshot` 的范围渲染见下；`get_forward` 读取合并转发。`id` 是转发卡片里的 resId，或 `native:<父消息 ID>`。resId 走伪造节点协议，NT 客户端发的图片会整段丢失；`native:` 走 QQ 内核，图片、逐条消息 ID 与时间都在，优先使用。父消息不在模块缓存里时（模块重启或消息较旧）附带 `channel_id` 即可读取 |
 | 能力查询 | `capabilities` / `help` / `compat` | `capabilities` 与 satori-wx 共用一份口径（另见下面的能力目录与幂等信封）：`adapter`、`version`、`platform`、`standard_methods`（与 `login.features` 同源）、`unsupported`、`event_types`、`message_elements`（`message.create` 接受的元素）、`limits`（`upload_bytes`：`upload.create` 单个文件的字节上限，acumen 取片时按它收窄），再加本实现端的扩展动作清单（`actions`、`params`、`removed`）；`compat` 是内核接口面静态自检与运行时调用观测，QQ 升级后先跑它，`force=true` 强制重算 |
 | 状态查询 | `status` / `version` | 健康状态或版本 |
-| 维护 | `restart` / `clean_cache` | 退出 QQ 进程、清理临时文件 |
+| 维护 | `restart` / `clean_cache` | 退出 QQ 进程、立刻清理模块的临时文件（平时每小时自动收一次） |
 
 ### 范围截图（离屏渲染）
 
 `POST /v1/internal/chat_screenshot`（或登录域 `_api/chat_screenshot`），JSON 例如 `{"channel_id":"123456","start_message_id":"QQ消息ID","end_message_id":"QQ消息ID"}`。首尾必须是**同一频道**可从 QQ 本地历史查到的 NT 消息 ID，按 `message_seq` 正序，最多 40 条且含两端。返回 `file`（`internal:red/{selfId}/_tmp/{id}`）、`mime=image/png`、`count`。
 
-由 QQ 内核历史读记录，经 Android `Canvas` 在 QQ 进程内渲染文字气泡。图片、语音、视频、文件只画类型占位，没有 QQ 客户端聊天页的皮肤、头像、媒体像素或跨屏截取，也不调用 MediaProjection 与截屏权限。内核历史漏掉起止消息、游标不前进、超过数量或画布超过 8192px 时失败，不返回截断图。图片在 QQ 的本地临时缓存中，资源 URL 仅本机监听且不带鉴权，任何能访问本机端口并拿到不透明 ID 的程序可读取。不要把 URL 公开转发，过期文件可用 `clean_cache` 清理。
+由 QQ 内核历史读记录，经 Android `Canvas` 在 QQ 进程内渲染文字气泡。图片、语音、视频、文件只画类型占位，没有 QQ 客户端聊天页的皮肤、头像、媒体像素或跨屏截取，也不调用 MediaProjection 与截屏权限。内核历史漏掉起止消息、游标不前进、超过数量或画布超过 8192px 时失败，不返回截断图。图片在 QQ 的本地临时缓存中，资源 URL 仅本机监听且不带鉴权，任何能访问本机端口并拿到不透明 ID 的程序可读取。不要把 URL 公开转发，这些临时文件由模块每小时自动清理一小时前的那些（0.55.1 起），`clean_cache` 仍可手动收一次。
 
 ### 扩展动作注册表
 

@@ -191,13 +191,17 @@ public final class Compat {
 
     /**
      * 按字面量反射的 QQ 侧与静态入口。内核 nativeinterface 那几张表盖不到它们：9.3.85 删了
-     * {@code IKernelLoginService.getLoginService}，自检当时仍报全过，缺口就在这里。每项按
-     * 名字 + 参数个数核对，不比具体类型。
+     * {@code IKernelLoginService.getLoginService}，自检当时仍报全过，缺口就在这里。9.3.90 又把
+     * {@code SilkCodecWrapper} 里没被模块调用的 {@code f()} 改了名，语音转码实际用的
+     * {@code b/encode/d} 一并列进来。每项按名字 + 参数个数核对，不比具体类型。
      */
     private static final String[][] QQ_SIDE = {
             {"com.tencent.mobileqq.qroute.QRoute", "api", "1"},
             {"mqq.app.AppRuntime", "getRuntimeService", "2"},
             {"mqq.app.AppRuntime", "getManager", "1"},
+            {"com.tencent.mobileqq.utils.SilkCodecWrapper", "b", "3"},
+            {"com.tencent.mobileqq.utils.SilkCodecWrapper", "encode", "4"},
+            {"com.tencent.mobileqq.utils.SilkCodecWrapper", "d", "0"},
             {"com.tencent.qqnt.kernel.nativeinterface.QQNTWrapperUtil$CppProxy", "genFileMd5Hex", "1"},
             {"com.tencent.qqnt.kernel.nativeinterface.QQNTWrapperUtil$CppProxy", "fileIsExist", "1"},
             {"com.tencent.qqnt.kernel.nativeinterface.QQNTWrapperUtil$CppProxy", "getFileSize", "1"},

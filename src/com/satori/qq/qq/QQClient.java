@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Bridge into the Android QQ NT kernel: capture session, send, register listeners and identity. */
 public final class QQClient {
-    // ---- QQ 9.3.50 class names, reverified on 9.3.85 ----
+    // ---- QQ 9.3.50 class names, reverified on 9.3.90 ----
     public static final String SESSION_CPP     = "com.tencent.qqnt.kernel.nativeinterface.IQQNTWrapperSession$CppProxy";
     public static final String MSG_LISTENER    = "com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener";
     public static final String CONTACT         = "com.tencent.qqnt.kernelpublic.nativeinterface.Contact";

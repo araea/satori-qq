@@ -2415,7 +2415,7 @@ public final class ExtraSvc {
 
     /**
      * {@code IPskeyManager}（运行时服务）的异步取票。回调接口是混淆名，每版重排（9.3.80 是
-     * {@code oe2.a}，9.3.85 是 {@code rh2.a}），所以不写死类名：从
+     * {@code oe2.a}，9.3.85 是 {@code rh2.a}，9.3.90 是 {@code ei2.a}），所以不写死类名：从
      * {@code getPskey(String[], X)} 的第二个参数类型取，按参数形状认
      * 成功（一张 Map）与失败（一句 String）。
      */

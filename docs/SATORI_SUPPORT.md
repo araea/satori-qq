@@ -1,6 +1,6 @@
 # Satori v1 接口
 
-列出 QQ 9.3.85（NT）已核验的接口、事件与消息元素。
+列出 QQ 9.3.90（NT）已核验的接口、事件与消息元素。
 
 `typing` 与 `mark_read` 是实验性 JNI 扩展，不属于标准 Satori。内核回调以现场回执为准，超时不可推断为成功或失败。`typing` 是给人看的状态、不是消息：它不过出站闸门，不占每分钟发送额度，也不会排在真正要说的话前面。
 
@@ -145,7 +145,7 @@ QQ 只能为当前登录号添加或撤销表态，因此 `reaction.delete` 传�
 
 **账号级动作**（0.40.0 起）：`nick`（QQ 昵称，内核 `setNickName`）、`avatar`（QQ 头像，内核 `setHeader`，入参同群公告 `image`）、`long_nick`（个性签名，别名 `signature`）都只写不回读。`feed_publish` 发 QQ 空间说说：凭据走空间域 `p_skey`（本端自取）与 `g_tk`，请求是空间 H5 的 `emotion_cgi_publish_v6`，只支持文本（`text`），可选 `auto_sig` / `to_sign` / `qzonetoken`；失败时回包带空间 CGI 的原始 `raw`。
 
-**群管理补齐**（0.53.0 起，内核签名按 9.3.85 安装包核对）：
+**群管理补齐**（0.53.0 起，内核签名按 9.3.90 安装包核对）：
 
 - `group_detail`：`guild_id, refresh?, raw?`。回固定字段 `{guild_id, name, remark, owner_id, created_at, member_count, max_member_count, admin_max, active_member_count, intro, memo, class, grade, frozen, mute_all_until, self:{role, joined_at, muted_until, msg_mask, pinned}, settings:{join, question, answer, searchable_by_name, searchable_by_code, msg_limit, allow_recall}}`，时间都是毫秒，`mute_all_until` / `muted_until` 为 0 表示没在禁言。先读内核缓存（`batchQueryCachedGroupDetailInfo`），没有或带 `refresh` 时 `getGroupDetailInfo` 拉一次再读；`raw:true` 附内核原样。
 - `group_settings`（群主或管理员）：`join`（`any` 允许任何人 / `verify` 需要验证 / `deny` 不允许 / `question_review` 回答问题并由管理员审核 / `question_answer` 正确回答问题，或直接写 1–5）、`question` / `answer`（成对写）、`allow_invite`、`searchable`（或分开的 `search_by_name` / `search_by_code`）、`msg_limit`（发言频率）、`intro`（群介绍）。走 `modifyGroupDetailInfoV2`，只把带了的字段写进 filter，其余不动；回执带 `changed`。什么都不带时读当前值（同 `group_detail.settings`）。`join` 的名字与数字的对应按 QQ 设置页口径，拿不准时先用 `group_detail` 读当前值对照。
@@ -285,7 +285,7 @@ ark 卡整段载荷原样放在 `json` 元素的 `data` 属性里，`raw_message
 - **签名错位带出新签名**：反射找不到方法时，错误信息里直接写着新版同名方法的真实签名（`… — have forwardMsg(ArrayList,Contact,ArrayList,HashMap,IForwardOperateCallback)`），也记进 `internal/compat` 的 `observed.signature_mismatches`。照着改参数即可，不必先开反编译器。
 - **一条命令核对**：`scripts/qq-upgrade.sh` 把手机上的新安装包存进 `~/archive/qq-apk/`，与上一版做 `dex-diff`（模块点名的类、内核包增删、成员签名变化，报告存成 `diff-<旧>-<新>.txt`），再让模块强制重算自检，最后只留最新两版安装包。要查某个类或方法在新版里长什么样：`scripts/dex-sig.py <类名正则>`，或 `-m <方法名正则>` 在内核包里按方法名找（内核包解析一次后缓存，第二次查不到一秒）。
 
-`internal/compat` 的 `qq_side` 还把按字面量反射的 QQ 侧与静态入口列进表：`QRoute.api`、`AppRuntime.getRuntimeService` / `getManager`、`QQNTWrapperUtil$CppProxy` 的四个文件助手，以及 `IPskeyManager.getPskey` 的回调形状。9.3.85 删掉 `IKernelLoginService.getLoginService` 这类不在内核 nativeinterface 里的改动，自检现在会报出来。
+`internal/compat` 的 `qq_side` 还把按字面量反射的 QQ 侧与静态入口列进表：`QRoute.api`、`AppRuntime.getRuntimeService` / `getManager`、`SilkCodecWrapper` 的 `b/encode/d`、`QQNTWrapperUtil$CppProxy` 的四个文件助手，以及 `IPskeyManager.getPskey` 的回调形状。9.3.85 删掉 `IKernelLoginService.getLoginService`、9.3.90 重排 `IPskeyManager` 回调（`rh2.a` → `ei2.a`）这类不在内核 nativeinterface 里的改动，自检现在会报出来。
 
 ## 客户端注意事项
 

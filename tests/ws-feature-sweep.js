@@ -174,13 +174,13 @@ async function main() {
   // ---- 0.17.0 收掉的内核接口：这些名字现在必须 404 ----
   // group_remark / group_shut_up_list / user_detail / mark_read 已在 0.29.0 以扩展动作
   // 形式回来（ExtraSvc 注册表），与 SatoriHub.REMOVED_0_17 保持一致，不在本名单里。
+  // 0.52.0 / 0.53.0 之后 group_honor、group_detail、session_top、group_msg_mask 与
+  // voice_to_text / message_context / message_search 都回来了，不再属于「收掉」名单。
   for (const gone of ['group_overview', 'group_extra', 'member_info', 'group_member_search',
                       'recent_contacts', 'contact_search', 'friend_relation',
-                      'profile_self', 'group_honor', 'group_active',
-                      'group_anniversary', 'group_detail', 'group_statistic',
-                      'voice_to_text', 'message_context', 'message_search', 'group_file',
-                      'get_resource', 'session_top', 'group_msg_mask',
-                      'qzone.publish', 'offline']) {
+                      'profile_self', 'group_active',
+                      'group_anniversary', 'group_statistic', 'group_file',
+                      'get_resource', 'qzone.publish', 'offline']) {
     await check('removed.internal/' + gone, async () => {
       const msg = await client.callExpect('internal/' + gone, { guild_id: GROUP }, 404);
       return msg;

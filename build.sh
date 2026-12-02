@@ -49,19 +49,17 @@ clang++ -c -o $OUT/dex_blob.o $OUT/dex_blob.S
 clang++ -shared -fPIC -std=c++20 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -nostdlib++ \
   -I $R/native \
   -o $OUT/libsatori.so $R/native/satori.cpp $OUT/dex_blob.o \
-  -Wl,--no-undefined -llog -ldl -lm
-echo "   libsatori.so: $(ls -la $OUT/libsatori.so | awk '{print $5}') bytes"
-# -Wl,--no-undefined 保证所有符号在链接期就对上了系统库：漏了什么会直接链接失败，
-# 而不是等到 dlopen 时报 "cannot locate symbol"（那要烧一次重启才发现）。
-NEEDED=$(readelf -d $OUT/libsatori.so | grep NEEDED | grep -v 'liblog\|libdl\|libm\|libc\.so' || true)
-if [ -n "$NEEDED" ]; then
-  echo "   FAIL unexpected dependencies:"; echo "$NEEDED"; exit 1
-fi
+  -Wl,--no-undefined,-z,relro,-z,now,-z,max-page-size=16384 -llog -ldl -lm
+# 模块运行在 Android 宿主进程，不依赖 Termux 的库目录。
+patchelf --remove-rpath "$OUT/libsatori.so"
+python3 "$R/scripts/check-native.py" "$OUT/libsatori.so"
 
 echo "== 3. 模块包 =="
 rm -rf $MODULE && mkdir -p $MODULE/zygisk
 cp $OUT/libsatori.so $MODULE/zygisk/arm64-v8a.so
 cp $R/module.prop $R/customize.sh $R/ctl.sh $MODULE/
+# 模块没有系统覆盖文件。
+touch "$MODULE/skip_mount"
 # 模块管理页：KernelSU / APatch 在模块列表里直接打开 webroot/index.html。
 cp -r $R/webroot $MODULE/webroot
 # Zygisk Next 只认模块目录里这张表；缺它不会加载（踩过）。

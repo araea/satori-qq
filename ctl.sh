@@ -144,28 +144,30 @@ relaunch() {
 update_check() {
     url=$(prop updateJson "$M/module.prop")
     [ -n "$url" ] || { echo "error=模块没有声明 updateJson"; return 1; }
-    body=$(curl -fsSL -m 20 "$url" 2>/dev/null) || { echo "error=连不上 GitHub"; return 1; }
+    body=$(curl -fsSL --proto '=https' --proto-redir '=https' -m 20 -- "$url" 2>/dev/null) || { echo "error=连不上 GitHub"; return 1; }
     printf 'manifest=%s\n' "$(printf '%s' "$body" | b64)"
 }
 
-update_install() {
+update_install() (
     url=$1 sum=$2
-    case $url in https://*) ;; *) echo "error=只接受 https 下载地址"; return 2 ;; esac
-    printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$' || { echo "error=缺少校验值"; return 2; }
-    f=/data/local/tmp/$ID-update.zip
-    rm -f "$f"
-    curl -fsSL -m 300 -o "$f" "$url" 2>/dev/null || { rm -f "$f"; echo "error=下载失败"; return 1; }
-    [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = "$sum" ] || { rm -f "$f"; echo "error=校验失败，安装包与清单不符"; return 1; }
+    case $url in https://*) ;; *) echo "error=只接受 https 下载地址"; exit 2 ;; esac
+    printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$' || { echo "error=缺少校验值"; exit 2; }
+    umask 077
+    tmp=$(mktemp -d "/data/adb/$ID-update.XXXXXX") || { echo "error=无法创建更新目录"; exit 1; }
+    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    f=$tmp/module.zip
+    curl -fsSL --proto '=https' --proto-redir '=https' -m 300 -o "$f" -- "$url" 2>/dev/null || { echo "error=下载失败"; exit 1; }
+    [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = "$sum" ] || { echo "error=校验失败，安装包与清单不符"; exit 1; }
     if [ -x /data/adb/ksud ]; then log=$(/data/adb/ksud module install "$f" 2>&1)
     elif [ -x /data/adb/apd ]; then log=$(/data/adb/apd module install "$f" 2>&1)
     elif command -v magisk >/dev/null 2>&1; then log=$(magisk --install-module "$f" 2>&1)
-    else rm -f "$f"; echo "error=没有找到 KernelSU、APatch 或 Magisk"; return 1
+    else echo "error=没有找到 KernelSU、APatch 或 Magisk"; exit 1
     fi
     rc=$?
-    rm -f "$f"
-    [ "$rc" = 0 ] || { printf 'error=安装器报错：%s\n' "$(printf '%s' "$log" | tail -n 1)"; return 1; }
+    [ "$rc" = 0 ] || { printf 'error=安装器报错：%s\n' "$(printf '%s' "$log" | tail -n 1)"; exit 1; }
     echo ok=1
-}
+)
 
 # 清掉 QQ 目录里属于模块的东西：隐藏目录（开关、日志、缓存）与旧版本留下的条目。
 # 升级不需要它——模块自己会在启动时清旧路径；这里给「卸载模块前」用。

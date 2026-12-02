@@ -7,9 +7,9 @@ QQ 的 Satori v1 实现端。Zygisk 注入 QQ NT 内核，本机提供 Satori �
 
 ## 安装
 
-- Android 8.0 或更高版本，arm64
-- QQ `com.tencent.mobileqq`
-- Zygisk Next 1.5.0 或更高。不依赖 LSPosed 或 Xposed
+- Android 8.0 或更高版本，`arm64-v8a`；模块原生库支持 16 KiB 内存页。
+- QQ `com.tencent.mobileqq`，当前适配 QQ 9.3.90。
+- [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) 1.5.0 或更高。使用 Magisk 时关闭内置 Zygisk；不需要 LSPosed 或 Xposed。
 
 1. 在 KernelSU / APatch / Magisk 中刷入 `SatoriQQ-module.zip`。
 2. 重启设备。重启 QQ 或热重载不能替代整机重启。

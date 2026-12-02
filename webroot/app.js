@@ -113,7 +113,7 @@ function heroLine() {
     case 'no-qq': return { tone: 'error', title: '没有安装 QQ', detail: '知弦运行在 QQ 里，请先安装 QQ。' };
     case 'stopped': return { tone: 'warning', title: 'QQ 没有在运行', detail: '知弦服务随 QQ 启动。打开 QQ 后服务随之恢复。', actions: [open] };
     case 'frozen': return { tone: 'warning', title: 'QQ 被系统冻结了', detail: 'QQ 退到后台后被系统冻结，服务随之暂停。开启常驻守护后，看守会在冻结时立即解冻。', actions: [open] };
-    case 'unreachable': return { tone: 'error', title: '未连接', detail: d().updatePending ? '模块更新已经刷入但还没生效。重启手机后再试。' : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；否则重新启动 QQ 通常可以恢复。', actions: [restart] };
+    case 'unreachable': return { tone: 'error', title: '未连接', detail: d().updatePending ? '模块更新已经刷入但还没生效。重启手机后再试。' : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；若重启 QQ 仍未恢复，请检查 Zygisk Next 是否已启用应用模块。', actions: [restart] };
     case 'config-bad': return { tone: 'error', title: '设置文件无效', detail: '模块目录里的 config.json 读不出来，服务保持关闭。在下面的设置里重新保存一次，再重新启动 QQ。', actions: [restart] };
     case 'not-listening': return { tone: 'warning', title: '服务待恢复', detail: '模块已经加载，但本机端口还没有就绪。重新启动 QQ 通常可以恢复。', actions: [restart] };
     case 'logged-out': return { tone: 'warning', title: '等待登录', detail: '本机服务已就绪。在 QQ 里登录账号后，客户端就能收发消息。', actions: [open] };
@@ -164,7 +164,10 @@ function diagnostics() {
     if (dd?.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
     const c = hz.compat;
     compat = !c ? '待检查' : `${c.passed} / ${c.total}${c.passed >= c.total ? '，全部可用' : `，缺 ${c.total - c.passed} 项`}`;
-    notice = String(hz.notice || '').includes('posted=yes') ? '已显示' : '未显示';
+    const ns = String(hz.notice || '');
+    notice = ns.includes('posted=yes') ? '已显示' : ns.startsWith('disabled/') ? 'QQ 通知权限关闭'
+      : ns.includes('/chan=BLOCKED') ? '知弦通知渠道关闭' : ns.includes('/chan=MISSING') ? '知弦通知渠道不可用'
+      : ns === 'off' ? '设置中已关闭' : '未显示';
     failures = `${hz.sso?.failures || 0} 次`;
     sessionErrors = `${hz.sso?.session_errors || 0} 次`;
   }

@@ -62,8 +62,7 @@ cp $R/module.prop $R/customize.sh $R/ctl.sh $MODULE/
 touch "$MODULE/skip_mount"
 # 模块管理页：KernelSU / APatch 在模块列表里直接打开 webroot/index.html。
 cp -r $R/webroot $MODULE/webroot
-# Zygisk Next 只认模块目录里这张表；缺它不会加载（踩过）。
-printf 'name=com.tencent.mobileqq zygisk/arm64-v8a.so\n' > $MODULE/zn_modules.txt
+# 标准 Zygisk 应用模块从 zygisk/<ABI>.so 注册，不使用 ZN 原生服务的 zn_modules.txt。
 
 # 常驻看守：模块自带的 service.sh 在 KernelSU late_start 阶段恢复 qqguard。
 # 状态与日志放 /data/adb/satori-qq（模块之外），升级模块不会把 ARMED/PAUSED 冲掉。

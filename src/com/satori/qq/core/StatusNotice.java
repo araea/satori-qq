@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import com.satori.qq.L;
 import com.satori.qq.qq.WakeLockCtl;
@@ -50,9 +51,10 @@ public final class StatusNotice {
 
     private final Context ctx;
     private final NotificationManager nm;
-    private volatile boolean channelReady;
+    private enum Channel { NOT_CHECKED, READY, MISSING, BLOCKED }
+    private volatile Channel channel = Channel.NOT_CHECKED;
     private volatile String lastKey = "";
-    private volatile long lastPostAt;
+    private long lastAttemptAt = -REPOST_MIN_GAP_MS;
     private volatile long repostCount;
     // Optional user-toggled wake lock, surfaced as a notification action button (Termux-style).
     private volatile WakeLockCtl wake;
@@ -82,8 +84,9 @@ public final class StatusNotice {
         if (nm == null) return "no-nm";
         boolean en;
         try { en = nm.areNotificationsEnabled(); } catch (Throwable t) { en = true; }
-        return (en ? "enabled" : "disabled") + "/posted=" + (lastKey.isEmpty() ? "no" : "yes")
-                + "/chan=" + channelReady + "/reposts=" + repostCount;
+        boolean posted = en && !lastKey.isEmpty() && stillPosted();
+        return (en ? "enabled" : "disabled") + "/posted=" + (posted ? "yes" : "no")
+                + "/chan=" + channel + "/reposts=" + repostCount;
     }
 
     /**
@@ -101,18 +104,18 @@ public final class StatusNotice {
      */
     static boolean shouldPost(boolean changed, boolean enabled, boolean cached,
                               boolean alive, long sinceMs, long minGapMs) {
-        if (changed) return true;
-        if (!enabled || !cached) return false;
-        if (sinceMs < minGapMs) return false;
-        return !alive;
+        if (!enabled) return false;
+        if (changed && cached) return true;
+        return sinceMs >= minGapMs && (changed || cached && !alive);
     }
 
     /**
-     * Re-created before every post, not once per process: WeChat (and some ROMs) delete the channel
-     * while clearing its own notifications, and posting to a deleted id is silently dropped.
+     * Re-created before every post, not once per process: some ROMs may remove the channel.
+     * A channel disabled by the user is not replaced with a different ID.
      */
-    private void ensureChannel() {
-        if (nm == null) return;
+    private boolean ensureChannel() {
+        channel = Channel.MISSING;
+        if (nm == null) return false;
         try {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW);
@@ -122,10 +125,15 @@ public final class StatusNotice {
             ch.enableLights(false);
             ch.setSound(null, null);
             nm.createNotificationChannel(ch);
-            channelReady = true;
+            NotificationChannel existing = nm.getNotificationChannel(CHANNEL_ID);
+            if (existing != null) {
+                channel = existing.getImportance() == NotificationManager.IMPORTANCE_NONE
+                        ? Channel.BLOCKED : Channel.READY;
+            }
         } catch (Throwable t) {
             L.e("notice: create channel", t);
         }
+        return channel == Channel.READY;
     }
 
     private static final class View {
@@ -164,7 +172,7 @@ public final class StatusNotice {
         }
         WakeLockCtl w = wake;
         String wk = w == null ? "w-" : (w.held() ? "w1" : "w0");
-        v.key = v.title + '|' + v.text + '|' + uin + '|' + nick + '|' + wk;
+        v.key = v.title + '|' + v.text + '|' + uin + '|' + nick + '|' + v.since + '|' + wk;
         return v;
     }
 
@@ -237,8 +245,7 @@ public final class StatusNotice {
     /** Build the current-state notification (channel ensured), for handing to startForeground(). */
     public Notification build(boolean online, boolean listening, String uin, String nick,
                               int port, int connections, long onlineSinceMs) {
-        if (nm == null) return null;
-        ensureChannel();
+        if (!ensureChannel()) return null;
         try {
             return notif(render(online, listening, uin, nick, port, connections, onlineSinceMs));
         } catch (Throwable t) {
@@ -255,28 +262,26 @@ public final class StatusNotice {
      * QQ clears its own notifications when its main window comes to the front, and a key-only cache
      * would never re-post the identical entry.
      */
-    public void update(boolean online, boolean listening, String uin, String nick,
+    public synchronized void update(boolean online, boolean listening, String uin, String nick,
                        int port, int connections, long onlineSinceMs) {
         if (nm == null) return;
         View v = render(online, listening, uin, nick, port, connections, onlineSinceMs);
         boolean enabled;
         try { enabled = nm.areNotificationsEnabled(); } catch (Throwable t) { enabled = true; }
         boolean changed = !v.key.equals(lastKey);
-        long now = System.currentTimeMillis();
-        boolean alive = changed || stillPosted();
+        long now = SystemClock.elapsedRealtime();
+        boolean alive = changed || !enabled || stillPosted();
         if (!shouldPost(changed, enabled, !lastKey.isEmpty(),
-                alive, now - lastPostAt, REPOST_MIN_GAP_MS)) return;
+                alive, now - lastAttemptAt, REPOST_MIN_GAP_MS)) return;
 
-        ensureChannel();
+        lastAttemptAt = now;
+        if (!ensureChannel()) return;
         try {
             nm.notify(NOTIFY_ID, notif(v));
-            lastPostAt = now;
-            if (!changed && enabled) {
+            if (!changed) {
                 repostCount++;
                 L.i("notice: re-posted after removal (reposts=" + repostCount + ")");
             }
-            // Cache even while notifications are disabled: the stillPosted() check re-posts it as
-            // soon as they come back, so self-healing no longer depends on a state change.
             lastKey = v.key;
         } catch (Throwable t) {
             L.e("notice: notify", t);
@@ -304,9 +309,9 @@ public final class StatusNotice {
         }
     }
 
-    public void cancel() {
+    public synchronized void cancel() {
         lastKey = "";
-        lastPostAt = 0;
+        lastAttemptAt = -REPOST_MIN_GAP_MS;
         if (nm == null) return;
         try {
             nm.cancel(NOTIFY_ID);

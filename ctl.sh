@@ -108,14 +108,20 @@ set_enabled() {
     was=$(sed -n 's/^MODE=//p' "$G/guard.state" 2>/dev/null)
     dir=${FLAG%/*}
     umask 077
-    mkdir -p "$dir"
+    parent=${dir%/*}
     owner=$(stat -c %u:%g "$DATA")
-    chown "$owner" "$dir"; chmod 0700 "$dir"
-    printf '%s' "$1" > "$FLAG.tmp" && chown "$owner" "$FLAG.tmp" && chmod 0600 "$FLAG.tmp"
-    ctx=$(stat -c %C "$dir" 2>/dev/null)
-    [ -n "$ctx" ] && chcon "$ctx" "$FLAG.tmp" 2>/dev/null
-    mv -f "$FLAG.tmp" "$FLAG"
-    [ "$(cat "$FLAG")" = "$1" ] || { echo "error=没能写入模块开关"; return 1; }
+    ctx=$(stat -c %C "$DATA" 2>/dev/null)
+    if ! { [ -n "$ctx" ] && [ -n "$owner" ] && [ -d "$parent" ] && [ ! -L "$parent" ] && [ ! -L "$dir" ] &&
+        mkdir -p "$dir" && chmod 0700 "$dir" && chown -h "$owner" "$dir" &&
+        { [ "$(stat -c %C "$dir")" = "$ctx" ] || chcon -h "$ctx" "$dir"; }; }; then
+        echo "error=无法准备 QQ 的模块状态目录"; return 1
+    fi
+    tmp=$(mktemp "$dir/.enabled.XXXXXX") || { echo "error=没能创建模块开关"; return 1; }
+    if ! { printf '%s' "$1" > "$tmp" && chown "$owner" "$tmp" && chcon "$ctx" "$tmp" &&
+        mv -fT "$tmp" "$FLAG"; }; then
+        rm -f "$tmp"
+        echo "error=没能写入模块开关"; return 1
+    fi
     # 关闭时把看守一起暂停（否则它还在拉起 QQ），并记下原来的意图；重新开启时照着恢复。
     if [ "$1" = 0 ]; then
         if [ "$was" = ARMED ]; then echo 1 > "$G/guard.resume"; guard stop >/dev/null 2>&1; else rm -f "$G/guard.resume"; fi

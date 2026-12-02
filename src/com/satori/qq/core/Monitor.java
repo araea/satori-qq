@@ -107,7 +107,6 @@ final class Monitor {
         Keepalive.setEnabled(true);
         HttpServer s = server;
         if (s != null) s.start();
-        refreshNotice();
         Workers.start(Workers.STATUS_MONITOR, () -> loop(gen));
     }
 
@@ -207,14 +206,19 @@ final class Monitor {
     // ------------------------------------------------------------------ 状态循环
 
     private void loop(long gen) {
-        boolean previous = qq.isOnline();
-        gate.onlineSince(previous ? System.currentTimeMillis() : 0);
+        boolean previous = false;
+        gate.onlineSince(0);
         long interval = Math.max(1000L, cfg.heartbeatMs);
         long nextHeartbeat = System.currentTimeMillis() + interval;
         while (serving && gen == generation) {
             try {
                 Thread.sleep(1000);
                 if (!serving || gen != generation) return;
+                try {
+                    refreshNotice();
+                } catch (Throwable t) {
+                    L.e("notice tick", t);
+                }
                 boolean online = qq.isOnline();
                 qq.sustainKernel(cfg.kernelForeground && online && events.hasClients());
                 long now = System.currentTimeMillis();
@@ -237,9 +241,6 @@ final class Monitor {
                     events.heartbeat(now, interval);
                 }
                 events.flushAwaiting();
-                // Hold the wake lock from startup even when the status notification is off.
-                if (cfg.wakeLockControl || cfg.wifiSustain) wakeLock();
-                refreshNotice();
             } catch (InterruptedException ie) {
                 return;
             } catch (Throwable ignore) {
@@ -331,8 +332,14 @@ final class Monitor {
      */
     private void refreshNotice() {
         if (!serving) return;
+        WakeLockCtl wake = null;
+        try {
+            if (cfg.wakeLockControl || cfg.wifiSustain) wake = wakeLock();
+        } catch (Throwable t) {
+            L.e("wake lock init", t);
+        }
         if (!cfg.statusNotification) {
-            // Radio sustain is independent of whether a notification is requested.
+            // Keepalive is independent of whether a notification is requested.
             driveWifiSustain(qq.isOnline(), listening());
             return;
         }
@@ -344,21 +351,22 @@ final class Monitor {
             if (!created.available()) return;
             notice = n = created;
         }
-        if (cfg.wakeLockControl || cfg.wifiSustain) {
-            // The notification button only appears when the operator toggle itself is enabled;
-            // wifi_sustain alone needs the controller, not the button.
-            WakeLockCtl wake = wakeLock();
-            if (wake != null && cfg.wakeLockControl) n.setWake(wake);
-        }
-        boolean online, listening;
+        // wifi_sustain alone needs the controller, not the notification button.
+        n.setWake(cfg.wakeLockControl ? wake : null);
+        boolean online = false;
+        String uin = "", nick = "";
         try {
             online = qq.isOnline();
-            listening = listening();
+            if (online) {
+                uin = qq.selfUin();
+                nick = qq.selfNick();
+            }
         } catch (Throwable t) {
-            return;
+            L.e("notice: QQ account not ready", t);
         }
+        boolean listening = listening();
         try {
-            n.update(online, listening, qq.selfUin(), qq.selfNick(), cfg.port, connections(), gate.onlineSinceMs());
+            n.update(online, listening, uin, nick, cfg.port, connections(), gate.onlineSinceMs());
         } catch (Throwable t) {
             L.e("status notice refresh", t);
         }

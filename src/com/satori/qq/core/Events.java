@@ -49,8 +49,21 @@ final class Events {
     private final String session = UUID.randomUUID().toString();
     private final ArrayDeque<JSONObject> recent = new ArrayDeque<>();
     private final Set<Long> seenRecalls = ConcurrentHashMap.newKeySet();
-    /** 当前已知的成员状态；即时灰条与较慢的成员列表回调共用，避免重复欢迎。 */
-    private final Set<String> seenMemberChanges = ConcurrentHashMap.newKeySet();
+    /**
+     * 成员变动去重，即时灰条与较慢的成员列表回调说的是同一次进群时只投递一次。
+     *
+     * <p>{@code lastJoins}：群:人 → 最近一次已投递的进群「不晚于」的时刻（进群时刻 + {@link
+     * #JOIN_SAME_SLACK_MS}）。后来的入群事件带着自己的进群时刻（灰条用消息时间，成员表回调用内核记的
+     * joinTime），不晚于它就是同一次——灰条先到、成员表隔多久才同步到都算重复；晚于它就是真的又进来
+     * 一次。判定只看这两个时刻，不靠「中间收到过退群」来解锁：退群那条丢了（回调没来、uid 换不成号码、
+     * 离线期间错过），下次进群照常投递。</p>
+     *
+     * <p>{@code lastLeaves}：最近离开的是谁；再次投递这个人的进群时清掉，之后的离开就是新的一次。</p>
+     */
+    private final Map<String, Long> lastJoins = new ConcurrentHashMap<>();
+    private final Set<String> lastLeaves = ConcurrentHashMap.newKeySet();
+    /** 同一次进群的两个时刻（灰条的消息时间、成员的 joinTime）最多差这么多。 */
+    private static final long JOIN_SAME_SLACK_MS = 60_000L;
     private final Map<String, Long> recentGuildChanges = new ConcurrentHashMap<>();
     /**
      * 入群灰条到了、uid 却一时换不成号码的新人（键 {@code 群号:uid}）。原来整条丢掉、等成员列表
@@ -195,8 +208,17 @@ final class Events {
 
     // ------------------------------------------------------------------ 发布
 
-    /** QQ 侧产生的事件（OneBot 形状）→ Satori 事件 → 广播。 */
+    /** QQ 侧产生的事件（OneBot 形状）→ Satori 事件 → 广播。入群的去重按灰条自己的消息时间算。 */
     void emit(JSONObject ob) {
+        emit(ob, ob == null ? 0 : ob.optLong("time") * 1000L);
+    }
+
+    /** 成员列表回调里的增减；{@code joinedAt} 是内核记的进群时刻（秒），读不到传 0。 */
+    void emitMemberList(JSONObject ob, long joinedAt) {
+        emit(ob, joinedAt > 0 ? joinedAt * 1000L : 0);
+    }
+
+    private void emit(JSONObject ob, long joinedAtMs) {
         if (parkJoin(ob)) return;
         synchronized (lock) {
             try {
@@ -205,7 +227,7 @@ final class Events {
                 directory.attachMemberName(ob);
                 JSONObject body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
                 // 转换真的成功后才登记去重，避免一次临时异常把后续兜底也吞掉。
-                if (body != null && firstMemberChange(ob)) emitSatori(body);
+                if (body != null && firstMemberChange(ob, joinedAtMs)) emitSatori(body);
             } catch (Throwable t) {
                 L.e("emit event", t);
             }
@@ -314,9 +336,10 @@ final class Events {
 
     /**
      * 成员增减只按群、成员、方向去重，与事件来自哪条内核回调无关。
-     * 相反方向会解除旧状态，所以退群后再入群仍能收到新事件。
+     *
+     * @param joinedAtMs 这个人这次进群的时刻（毫秒）；0 按现在算
      */
-    boolean firstMemberChange(JSONObject ob) {
+    boolean firstMemberChange(JSONObject ob, long joinedAtMs) {
         if (ob == null) return true;
         String type = ob.optString("notice_type", "");
         boolean joined = "group_increase".equals(type);
@@ -324,12 +347,18 @@ final class Events {
         long group = ob.optLong("group_id");
         long user = ob.optLong("user_id");
         if (group == 0 || user == 0) return true;
-        String prefix = group + ":" + user + ":";
-        String key = prefix + (joined ? "add" : "rm");
-        boolean first = seenMemberChanges.add(key);
-        if (first) seenMemberChanges.remove(prefix + (joined ? "rm" : "add"));
-        if (seenMemberChanges.size() > 8000) seenMemberChanges.clear();
-        return first;
+        String member = group + ":" + user;
+        if (lastJoins.size() > 8000 || lastLeaves.size() > 8000) {
+            lastJoins.clear();
+            lastLeaves.clear();
+        }
+        if (!joined) return lastLeaves.add(member);
+        long since = joinedAtMs > 0 ? joinedAtMs : System.currentTimeMillis();
+        Long until = lastJoins.get(member);
+        if (until != null && until >= since) return false;
+        lastLeaves.remove(member);
+        lastJoins.put(member, since + JOIN_SAME_SLACK_MS);
+        return true;
     }
 
     /** 一次撤回的通知；同一条消息的撤回从多路回调进来，只推第一次。 */
@@ -425,7 +454,8 @@ final class Events {
                 recent.clear();
             }
             seenRecalls.clear();
-            seenMemberChanges.clear();
+            lastJoins.clear();
+            lastLeaves.clear();
             recentGuildChanges.clear();
             clearOthers.run();
             loginUpdated();

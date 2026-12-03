@@ -553,11 +553,17 @@ final class Inbound implements QQClient.Listener {
                 if (member == null) continue;
                 long uin = Ref.asLong(qq.ref.get(member, "uin"));
                 String uid = Ref.asStr(qq.ref.get(member, "uid"));
+                // 被移出的人 infos 里常常只剩 uid：拿它换号码，换了就照样产出离开事件——
+                // 这条是灰条认不出人时的兜底，丢了它，下一次进群的去重就少了依据。
+                if (uin == 0 && !uid.isEmpty()) uin = directory.memberUin(groupId, uid, false);
                 if (uin == 0) continue;
                 if (!uid.isEmpty()) store.learnUid(uin, uid);
-                events.emit(joined
-                        ? Notices.groupIncrease(self, now, groupId, uin, self)
-                        : Notices.groupDecrease(self, now, groupId, uin, self, true));
+                if (joined) {
+                    events.emitMemberList(Notices.groupIncrease(self, now, groupId, uin, self),
+                            Ref.asLong(qq.ref.get(member, "joinTime")));
+                } else {
+                    events.emit(Notices.groupDecrease(self, now, groupId, uin, self, true));
+                }
             }
         } catch (Throwable t) {
             L.e("onMemberListChange", t);

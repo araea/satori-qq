@@ -134,6 +134,8 @@ public final class QQClient {
     public static final long MEMBER_CACHE_FRESH_MS = 10 * 60_000L;
     private final Set<Long> groupMemberWarmups =
             ConcurrentHashMap.newKeySet();
+    /** 同一个群的成员表同时只向内核要一份，避免并发的强制刷新把回调挤掉。 */
+    private final ConcurrentHashMap<Long, Object> groupMemberLocks = new ConcurrentHashMap<>();
 
     private static final class MediaDownload {
         final CountDownLatch latch = new CountDownLatch(1);
@@ -2236,28 +2238,51 @@ public final class QQClient {
     public Map<String, Object> getAllMembers(long groupCode, boolean force, long waitMs) {
         Object gs = getGroupService();
         if (gs == null) return null;
-        try {
-            final Object[] holder = new Object[1];
-            final CountDownLatch latch = new CountDownLatch(1);
-            Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(MEMBER_LIST_CB)}, (p, m, args) -> {
-                if ("onResult".equals(m.getName()) && args != null && args.length >= 3 && args[2] != null) {
-                    try { holder[0] = ref.get(args[2], "infos"); } catch (Throwable ignore) {}
-                    latch.countDown();
-                }
-                return null;
-            });
-            ref.call(gs, "getAllMemberList", groupCode, force, cb);
-            latch.await(Math.max(1, waitMs), TimeUnit.MILLISECONDS);
-            Map<String, Object> result = (Map<String, Object>) holder[0];
-            if (result != null) {
-                Map<String, Object> previous = groupMemberCache.put(groupCode, result);
-                groupMemberFetchedAt.put(groupCode, System.currentTimeMillis());
-                if (previous != null) compareRoles(groupCode, previous, result.values());
+        // 不要求重拉时只读内存里的那一份。复核对一批人逐人复核，每次都让服务器重拉整份
+        // 名单既慢，又会被 QQ 当成刷接口——几次之后名单就再也读不出来。缓存由登录、
+        // 成员变动事件与后台刷新维护，逐人复核读它已经够新。
+        Map<String, Object> cached = groupMemberCache.get(groupCode);
+        if (!force && cached != null) return cached;
+        Object lock = groupMemberLocks.computeIfAbsent(groupCode, ignore -> new Object());
+        synchronized (lock) {
+            if (!force) {
+                cached = groupMemberCache.get(groupCode);
+                if (cached != null) return cached;
             }
-            return result;
-        } catch (Throwable t) {
-            L.e("getAllMembers " + groupCode, t);
-            return null;
+            try {
+                final Object[] holder = new Object[2]; // [0] infos；[1] 失败原因
+                final CountDownLatch latch = new CountDownLatch(1);
+                Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(MEMBER_LIST_CB)}, (p, m, args) -> {
+                    if ("onResult".equals(m.getName())) {
+                        if (args != null && args.length >= 3 && args[2] != null) {
+                            try { holder[0] = ref.get(args[2], "infos"); } catch (Throwable ignore) {}
+                        }
+                        if (holder[0] == null) {
+                            String code = args != null && args.length > 0 && args[0] != null ? String.valueOf(args[0]) : "?";
+                            String msg = args != null && args.length > 1 && args[1] != null ? String.valueOf(args[1]) : "";
+                            holder[1] = "code=" + code + (msg.isEmpty() ? "" : " " + msg);
+                        }
+                        latch.countDown();
+                    }
+                    return null;
+                });
+                ref.call(gs, "getAllMemberList", groupCode, force, cb);
+                if (!latch.await(Math.max(1, waitMs), TimeUnit.MILLISECONDS)) {
+                    holder[1] = "timed out after " + waitMs + "ms";
+                }
+                Map<String, Object> result = (Map<String, Object>) holder[0];
+                if (result != null) {
+                    Map<String, Object> previous = groupMemberCache.put(groupCode, result);
+                    groupMemberFetchedAt.put(groupCode, System.currentTimeMillis());
+                    if (previous != null) compareRoles(groupCode, previous, result.values());
+                    return result;
+                }
+                L.w("getAllMembers " + groupCode + " failed: " + holder[1]);
+                return null;
+            } catch (Throwable t) {
+                L.e("getAllMembers " + groupCode, t);
+                return null;
+            }
         }
     }
 

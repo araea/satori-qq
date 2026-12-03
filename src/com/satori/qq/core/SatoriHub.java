@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SatoriHub implements HttpServer.Handler {
     public static final String APP_NAME = "satori-qq";
-    public static final String APP_VERSION = "0.56.3";
+    public static final String APP_VERSION = "0.56.4";
 
     private final Cfg cfg;
     private final QQClient qq;

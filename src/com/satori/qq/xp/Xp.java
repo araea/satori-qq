@@ -69,4 +69,38 @@ public final class Xp {
             return "unavailable";
         }
     }
+
+    /**
+     * native 侧的痕迹自检：自身 ELF 段收敛、最近的启动记录（内存环）、hidden API 豁免清单。
+     * 解析失败或模块自己的进程里没注册时返回带 {@code error} 的对象。
+     */
+    public static org.json.JSONObject stealthInfo() {
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            String text = nativeStealthInfo();
+            if (text != null && !text.isEmpty()) return new org.json.JSONObject(text);
+            out.put("error", "unavailable");
+        } catch (Throwable t) {
+            try {
+                out.put("error", String.valueOf(t));
+            } catch (Throwable ignore) {
+                // ignore
+            }
+        }
+        return out;
+    }
+
+    /** native 侧读出的 hidden API 豁免清单；空串表示没有（正常）。 */
+    public static String hiddenApiExemptions() {
+        try {
+            String s = nativeHiddenApiExemptions();
+            return s == null ? "" : s;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static native String nativeStealthInfo();
+
+    public static native String nativeHiddenApiExemptions();
 }

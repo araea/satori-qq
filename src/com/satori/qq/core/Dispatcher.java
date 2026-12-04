@@ -228,6 +228,7 @@ final class Dispatcher {
             }
             case "clean_cache" -> new JSONObject().put("deleted", Media.cleanTemp());
             case "status" -> monitor.status();
+            case "stealth" -> Stealth.snapshot();
             case "version" -> monitor.version();
             default -> extension(name, p);
         };

@@ -79,6 +79,15 @@ probe() {
     echo "now=$(date +%s)"
 }
 
+# 痕迹自检：POST /v1/internal/stealth，原样打印 JSON。端口与令牌跟着 config.json 走。
+stealth() {
+    port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    token=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    set -- -s -m 5 -X POST -H 'Content-Type: application/json' -d '{}'
+    [ -n "$token" ] && set -- "$@" -H "Authorization: Bearer $token"
+    curl "$@" "http://127.0.0.1:${port:-3001}/v1/internal/stealth" 2>/dev/null || echo "error=连不上服务"
+}
+
 # 原子写入：先写同目录的临时文件、设好属主 0:0、权限 0600 与 module.prop 的 SELinux 上下文，再改名覆盖。
 # Zygisk 在 QQ 启动时从模块目录读它，所以改动要重启 QQ 才生效。
 write_config() {
@@ -187,6 +196,7 @@ purge() {
 
 case $1 in
     probe) probe ;;
+    stealth) stealth ;;
     write-config) write_config "$2" ;;
     set-enabled) set_enabled "$2" ;;
     guard) case $2 in start|stop|kill) guard "$2" >/dev/null 2>&1 && echo ok=1 || echo "error=看守没有响应" ;; *) exit 2 ;; esac ;;
@@ -196,5 +206,5 @@ case $1 in
     update-install) update_install "$2" "$3" ;;
     reboot) svc power reboot 2>/dev/null || reboot ;;
     purge) purge ;;
-    *) echo "usage: ctl.sh probe|write-config|set-enabled|guard|open|relaunch|update-check|update-install|purge|reboot" >&2; exit 2 ;;
+    *) echo "usage: ctl.sh probe|stealth|write-config|set-enabled|guard|open|relaunch|update-check|update-install|purge|reboot" >&2; exit 2 ;;
 esac

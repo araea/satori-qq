@@ -18,6 +18,7 @@ final class Workers {
     static final String FOREGROUND_RELEASE = "pool-4-thread-4";
     static final String IDENTIFY_TIMEOUT = "pool-5-thread-3";
     static final String CHANNEL_UNMUTE = "pool-9-thread-1";
+    static final String IMAGE_FETCH = "pool-6-thread-8";
 
     private static final AtomicInteger SCHEDULER_THREADS = new AtomicInteger();
     private static final ScheduledExecutorService SCHEDULER = Executors.newScheduledThreadPool(4, task -> {

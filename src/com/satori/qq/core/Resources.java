@@ -23,7 +23,7 @@ final class Resources {
     /** 图片预取的客户端通常等 30 秒；留 5 秒给 HTTP 回包，别让两条下载路径串行撞线。 */
     private static final long IMAGE_FETCH_TIMEOUT_MS = 25_000;
     private static final ExecutorService IMAGE_FETCHES = Executors.newFixedThreadPool(8, runnable -> {
-        Thread thread = new Thread(runnable, "satori-image-fetch");
+        Thread thread = new Thread(runnable, Workers.IMAGE_FETCH);
         thread.setDaemon(true);
         return thread;
     });

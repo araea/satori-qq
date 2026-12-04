@@ -175,6 +175,7 @@ final class Capabilities {
             case "restart" -> "重启 QQ 进程";
             case "clean_cache" -> "清理模块的临时文件";
             case "status", "version" -> "模块运行状况与版本";
+            case "stealth" -> "痕迹自检：maps、线程名、环境变量、宿主目录、hidden API 豁免";
             default -> "QQ 专有扩展动作";
         };
     }
@@ -199,7 +200,7 @@ final class Capabilities {
     private static final List<String> CORE_READ = List.of(
             "get_forward", "reaction_summary", "title_display", "chat_screenshot",
             "message_search", "message_context", "voice_to_text", "request_list",
-            "status", "version", "capabilities", "compat");
+            "status", "version", "capabilities", "compat", "stealth");
 
     /** 核心内部动作的完整名单；目录、`actions` 与 {@link #declares} 共用。 */
     private static final List<String> CORE_ACTIONS = List.of(
@@ -207,7 +208,7 @@ final class Capabilities {
             "card", "special_title", "title_display", "honor_display", "sign", "essence",
             "dice", "rps", "get_forward", "chat_screenshot", "message_search", "message_context",
             "message_forward", "voice_to_text", "request_list",
-            "capabilities", "compat", "status", "version", "clean_cache", "restart");
+            "capabilities", "compat", "status", "version", "stealth", "clean_cache", "restart");
 
     static JSONObject build() throws Exception {
         JSONArray actions = new JSONArray(CORE_ACTIONS);
@@ -231,7 +232,8 @@ final class Capabilities {
                 .put("message_forward", "message_id 或 message_ids[]（同一来源）, target 或 targets[]（群号 / private:QQ号，≤10）, channel_id?（来源，消息不在缓存时用）")
                 .put("voice_to_text", "message_id, channel_id?, wait?（秒，默认 12）；返回 {text}")
                 .put("request_list", "refresh?（默认 true）；返回 {data:[未处理的 friend-request / guild-member-request / guild-request 事件]}")
-                .put("compat", "force?");
+                .put("compat", "force?")
+                .put("stealth", "无参数；返回 maps / threads / env / files / native 五段");
         JSONArray reads = new JSONArray(CORE_READ);
         JSONArray writes = new JSONArray(CORE_ACTIONS.stream().filter(n -> !CORE_READ.contains(n)).toList());
         // 0.29.0 起的扩展动作来自 ExtraSvc 的注册表，目录由它生成，不手抄第二份。

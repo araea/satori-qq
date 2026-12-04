@@ -22,19 +22,25 @@
 // 没有 STL、没有第三方依赖：NEEDED 只有 liblog/libdl/libm/libc。
 #include <jni.h>
 #include <dlfcn.h>
+#include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <pthread.h>
-#include <unistd.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <android/log.h>
 
 #include "zygisk.hpp"
 
-#define TAG "SatoriZygisk"
+#define TAG "Q.Kernel"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
@@ -46,6 +52,8 @@ extern "C" const uint8_t satori_dex_end[];
 static const char *kNLogDir = "/data/data/com.tencent.mobileqq/files/.svc";
 static const char *kNLogFile = "/data/data/com.tencent.mobileqq/files/.svc/native.log";
 static const char *kTarget = "com.tencent.mobileqq";
+static const char *kPrimaryData = "/data/user/0/com.tencent.mobileqq";
+static const char *kPrimaryDataAlias = "/data/data/com.tencent.mobileqq";
 static const char *kXpClass = "com.satori.qq.xp.Xp";
 static const char *kSsoClass = "com.tencent.qqnt.kernel.nativeinterface.IQQNTWrapperSession$CppProxy";
 static const char *kSsoMethod = "native_onSendSSOReply";
@@ -69,11 +77,269 @@ static char g_hook_info[256] = "not-attempted";
 static unsigned long g_sso_calls = 0;    // 进过我们替换实现的次数
 static unsigned long g_sso_consumed = 0; // 其中被本模块消费掉的次数
 
+// ---- 痕迹收敛 -------------------------------------------------------------------
+//
+// 模块不带 ART hook，能写进宿主进程的只有三样：线程名、环境变量、自己的映射权限。这里把
+// 三样都按宿主自己的样子收好，并保留一份「最近说了什么」的内存日志——默认不落盘，宿主
+// 扫自己的数据目录时看不到任何一条启动记录。
+
+static bool g_verbose_logs = false;
+constexpr int kRingLines = 24;
+constexpr int kRingWidth = 200;
+static char g_ring[kRingLines][kRingWidth];
+static int g_ring_next = 0;
+static int g_ring_count = 0;
+static pthread_mutex_t g_ring_mu = PTHREAD_MUTEX_INITIALIZER;
+
+struct SelfSeal {
+    bool found = false;
+    unsigned long long base = 0;
+    int segments = 0;
+    int sealed = 0;
+    unsigned long long sealed_bytes = 0;
+    int wx_left = 0;
+};
+static SelfSeal g_self_seal;
+
+static const char *const kFootprintTokens[] = {
+    "satori", "zygisk", "magisk", "lsposed", "xposed", "riru", "shamiko", "frida", "/data/adb",
+};
+
+static bool HasFootprintToken(const char *text) {
+    if (text == nullptr || *text == '\0') return false;
+    for (const char *token : kFootprintTokens) {
+        const size_t n = strlen(token);
+        for (const char *p = text; p && *p; ++p) {
+            if (!strncasecmp(p, token, n)) return true;
+        }
+    }
+    return false;
+}
+
+static void RingPush(const char *line) {
+    pthread_mutex_lock(&g_ring_mu);
+    snprintf(g_ring[g_ring_next], kRingWidth, "%s", line ? line : "");
+    g_ring_next = (g_ring_next + 1) % kRingLines;
+    if (g_ring_count < kRingLines) ++g_ring_count;
+    pthread_mutex_unlock(&g_ring_mu);
+}
+
+static int ReadWhole(const char *path, char *out, size_t cap) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    size_t used = 0;
+    while (used + 1 < cap) {
+        const ssize_t n = read(fd, out + used, cap - 1 - used);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (n == 0) break;
+        used += static_cast<size_t>(n);
+    }
+    out[used] = '\0';
+    close(fd);
+    return static_cast<int>(used);
+}
+
+// 注入框架可能把名字留在环境里；清掉之后宿主读 /proc/self/environ 也看不到。
+static void ScrubEnv() {
+    char *buffer = static_cast<char *>(malloc(65536));
+    if (buffer == nullptr) return;
+    if (ReadWhole("/proc/self/environ", buffer, 65536) < 0) {
+        free(buffer);
+        return;
+    }
+    for (char *entry = buffer; entry < buffer + 65536 && *entry;) {
+        const size_t len = strlen(entry);
+        char *eq = strchr(entry, '=');
+        if (eq != nullptr && HasFootprintToken(entry)) {
+            char name[128];
+            const size_t name_len = static_cast<size_t>(eq - entry);
+            if (name_len > 0 && name_len < sizeof(name)) {
+                memcpy(name, entry, name_len);
+                name[name_len] = '\0';
+                unsetenv(name);
+            }
+        }
+        entry += len + 1;
+    }
+    free(buffer);
+}
+
+struct MapEntry {
+    unsigned long long start;
+    unsigned long long end;
+    unsigned long long offset;
+    char perms[5];
+    char path[160];
+};
+
+static int ReadMaps(MapEntry *out, int cap) {
+    FILE *file = fopen("/proc/self/maps", "re");
+    if (file == nullptr) return -1;
+    int count = 0;
+    char line[512];
+    while (count < cap && fgets(line, sizeof(line), file)) {
+        unsigned long long start = 0, end = 0, offset = 0;
+        char perms[5] = {};
+        char path[160] = {};
+        const int got = sscanf(line, "%llx-%llx %4s %llx %*s %*s %159[^\n]", &start, &end, perms, &offset, path);
+        if (got < 4) continue;
+        char *trimmed = path;
+        while (*trimmed == ' ' || *trimmed == '\t') ++trimmed;
+        if (trimmed != path) memmove(path, trimmed, strlen(trimmed) + 1);
+        out[count].start = start;
+        out[count].end = end;
+        out[count].offset = offset;
+        memcpy(out[count].perms, perms, 5);
+        memcpy(out[count].path, path, sizeof(path));
+        ++count;
+    }
+    fclose(file);
+    return count;
+}
+
+static int PermsToProt(const char *perms) {
+    int prot = 0;
+    if (perms[0] == 'r') prot |= PROT_READ;
+    if (perms[1] == 'w') prot |= PROT_WRITE;
+    if (perms[2] == 'x') prot |= PROT_EXEC;
+    return prot;
+}
+
+struct SelfObject {
+    bool found = false;
+    unsigned long long base = 0;
+    const ElfW(Phdr) *phdr = nullptr;
+    size_t phnum = 0;
+};
+
+static int FindSelfCb(struct dl_phdr_info *info, size_t, void *data) {
+    auto *self = static_cast<SelfObject *>(data);
+    const unsigned long long addr = reinterpret_cast<unsigned long long>(&FindSelfCb);
+    if (info == nullptr || info->dlpi_addr == 0) return 0;
+    for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD) continue;
+        const unsigned long long start = info->dlpi_addr + ph->p_vaddr;
+        const unsigned long long end = start + ph->p_memsz;
+        if (addr < start || addr >= end) continue;
+        self->found = true;
+        self->base = info->dlpi_addr;
+        self->phdr = info->dlpi_phdr;
+        self->phnum = info->dlpi_phnum;
+        return 1;
+    }
+    return 0;
+}
+
+// 把「当前可写又可执行」的页降回 ELF 声明的权限，只减不增。找不到自己就什么都不做。
+static SelfSeal SealSelf() {
+    SelfSeal seal;
+    SelfObject self;
+    dl_iterate_phdr(FindSelfCb, &self);
+    if (!self.found) return seal;
+    seal.found = true;
+    seal.base = self.base;
+    int capacity = 8192;
+    int map_count = -1;
+    MapEntry *maps = nullptr;
+    while (capacity <= 65536) {
+        MapEntry *grown = static_cast<MapEntry *>(realloc(maps, sizeof(MapEntry) * capacity));
+        if (grown == nullptr) break;
+        maps = grown;
+        map_count = ReadMaps(maps, capacity);
+        if (map_count < capacity) break;
+        capacity *= 2;
+    }
+    if (maps == nullptr || map_count <= 0) {
+        free(maps);
+        return seal;
+    }
+    for (size_t i = 0; i < self.phnum; ++i) {
+        const ElfW(Phdr) *ph = &self.phdr[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        ++seal.segments;
+        const unsigned long long start = self.base + ph->p_vaddr;
+        const unsigned long long end = start + ph->p_memsz;
+        int desired = 0;
+        if (ph->p_flags & PF_R) desired |= PROT_READ;
+        if (ph->p_flags & PF_W) desired |= PROT_WRITE;
+        if (ph->p_flags & PF_X) desired |= PROT_EXEC;
+        for (int m = 0; m < map_count; ++m) {
+            const MapEntry &map = maps[m];
+            if (!strchr(map.perms, 'w') || !strchr(map.perms, 'x')) continue;
+            const unsigned long long from = start > map.start ? start : map.start;
+            const unsigned long long to = end < map.end ? end : map.end;
+            if (to <= from) continue;
+            const int current = PermsToProt(map.perms);
+            const int prot = desired & current;
+            if (prot == current) continue;
+            if (mprotect(reinterpret_cast<void *>(from), to - from, prot) == 0) {
+                ++seal.sealed;
+                seal.sealed_bytes += to - from;
+            }
+        }
+    }
+    const int after = ReadMaps(maps, capacity);
+    for (int m = 0; m < after; ++m) {
+        const MapEntry &map = maps[m];
+        if (!strchr(map.perms, 'w') || !strchr(map.perms, 'x')) continue;
+        for (size_t i = 0; i < self.phnum; ++i) {
+            const ElfW(Phdr) *ph = &self.phdr[i];
+            if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+            const unsigned long long start = self.base + ph->p_vaddr;
+            const unsigned long long end = start + ph->p_memsz;
+            if (map.start < end && map.end > start) {
+                ++seal.wx_left;
+                break;
+            }
+        }
+    }
+    free(maps);
+    return seal;
+}
+
+static const char *StealthThreadName() {
+    static const char *const kNames[] = {
+        "pool-4-thread-1", "pool-5-thread-2", "pool-6-thread-3",
+        "pool-7-thread-4", "pool-8-thread-5", "pool-9-thread-6",
+    };
+    static unsigned next;
+    const unsigned index = __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % (sizeof(kNames) / sizeof(kNames[0]));
+    return kNames[index];
+}
+
+static bool JsonBool(const char *json, const char *key) {
+    if (json == nullptr) return false;
+    char needle[64];
+    snprintf(needle, sizeof(needle), "\"%s\"", key);
+    const char *at = strstr(json, needle);
+    if (at == nullptr) return false;
+    const char *colon = strchr(at + strlen(needle), ':');
+    if (colon == nullptr) return false;
+    ++colon;
+    while (*colon == ' ' || *colon == '\t') ++colon;
+    return strncmp(colon, "true", 4) == 0;
+}
+
+// 在启动线程里调用：此时已在 QQ 的沙箱内，数据目录可读写。
+static void StealthInit() {
+    ScrubEnv();
+    g_self_seal = SealSelf();
+    // 默认不落盘：启动记录只在内存里。打开 verbose_logs 才写 native.log，并清掉之前留下的。
+    if (g_verbose_logs) return;
+    struct stat info{};
+    if (!stat(kNLogFile, &info) && S_ISREG(info.st_mode)) unlink(kNLogFile);
+}
+
 /**
- * 记一行到 logcat **并**落到 QQ 私有目录。
+ * 记一行：先进内存环（/healthz 的 stealth.recent），verbose 时才落盘。
  *
  * 只写 logcat 不够：主缓冲只有 256KiB，QQ 启动时几秒就把它刷掉了，重启后回头再看什么都没有
- * （2026-09-19 首启实测）。这个文件也不给 healthz 用，是事后翻查用的。
+ * （2026-09-19 首启实测）。但默认落盘本身也是痕迹，所以改成内存 + 显式打开 verbose_logs。
  */
 static void NLog(const char *fmt, ...) {
     char buf[512];
@@ -82,14 +348,14 @@ static void NLog(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     __android_log_print(ANDROID_LOG_INFO, TAG, "%s", buf);
-    // 第一次写之前建目录，并把超过 256 KiB 的旧日志丢掉：这条文件只服务上一次启动的事后翻查，
-    // 无上限地长下去本身就是宿主目录里最显眼的那一件东西。
+    RingPush(buf);
+    if (!g_verbose_logs) return;
     static bool prepared = false;
     if (!prepared) {
         prepared = true;
         mkdir(kNLogDir, 0700);
         struct stat info{};
-        if (!stat(kNLogFile, &info) && info.st_size > 256 * 1024) unlink(kNLogFile);
+        if (!stat(kNLogFile, &info) && info.st_size > 64 * 1024) unlink(kNLogFile);
     }
     FILE *f = fopen(kNLogFile, "ae");
     if (f == nullptr) return;
@@ -144,31 +410,62 @@ static jclass LoadClass(JNIEnv *env, jobject loader, const char *name) {
     return cls;
 }
 
-/** 关掉 hidden API 限制：Java 侧要反射 QQ 的内部类。走 JNI 调用，不走 Java 反射。 */
-static void ExemptHiddenApis(JNIEnv *env) {
+// hidden API 豁免是反作弊最容易读到的一条「装过框架」证据。本模块反射的全是 QQ 自己的类
+// （应用类不受 hidden API 限制），所以这里一条都不设，只把宿主当前的列表读出来供 /healthz
+// 核对：正常应该是空的；非空说明别的框架在这个进程里动过手。
+static void JsonEscapeAppend(char *out, size_t cap, size_t *used, const char *text) {
+    if (text == nullptr) return;
+    for (const char *p = text; *p && *used + 2 < cap; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c == '"' || c == '\\') {
+            out[(*used)++] = '\\';
+            out[(*used)++] = static_cast<char>(c);
+        } else if (c < 0x20) {
+            out[(*used)++] = ' ';
+        } else {
+            out[(*used)++] = static_cast<char>(c);
+        }
+    }
+    out[*used] = '\0';
+}
+
+static void HiddenApiExemptions(JNIEnv *env, char *out, size_t cap) {
+    out[0] = '\0';
+    size_t used = 0;
+    out[0] = '\0';
     jclass vm_runtime = env->FindClass("dalvik/system/VMRuntime");
     if (vm_runtime == nullptr) {
         env->ExceptionClear();
         return;
     }
     jmethodID get_runtime = env->GetStaticMethodID(vm_runtime, "getRuntime", "()Ldalvik/system/VMRuntime;");
-    jmethodID set_exemptions = env->GetMethodID(vm_runtime, "setHiddenApiExemptions", "([Ljava/lang/String;)V");
-    if (get_runtime == nullptr || set_exemptions == nullptr) {
+    jmethodID get_list = env->GetMethodID(vm_runtime, "getHiddenApiExemptions", "()[Ljava/lang/String;");
+    if (get_runtime == nullptr || get_list == nullptr) {
         env->ExceptionClear();
         return;
     }
     jobject runtime = env->CallStaticObjectMethod(vm_runtime, get_runtime);
-    jclass string_cls = env->FindClass("java/lang/String");
-    jstring all = env->NewStringUTF("L"); // 前缀 "L" 覆盖所有类
-    jobjectArray arr = env->NewObjectArray(1, string_cls, all);
-    env->CallVoidMethod(runtime, set_exemptions, arr);
+    auto list = static_cast<jobjectArray>(env->CallObjectMethod(runtime, get_list));
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        LOGI("setHiddenApiExemptions rejected; continuing without it");
+        return;
     }
-    env->DeleteLocalRef(arr);
-    env->DeleteLocalRef(all);
+    if (list == nullptr) return;
+    const jsize count = env->GetArrayLength(list);
+    for (jsize i = 0; i < count; ++i) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(list, i));
+        if (item == nullptr) continue;
+        const char *text = env->GetStringUTFChars(item, nullptr);
+        if (text != nullptr) {
+            if (used > 0 && used + 2 < cap) out[used++] = ',';
+            JsonEscapeAppend(out, cap, &used, text);
+            env->ReleaseStringUTFChars(item, text);
+        }
+        env->DeleteLocalRef(item);
+    }
+    env->DeleteLocalRef(list);
     env->DeleteLocalRef(runtime);
+    env->DeleteLocalRef(vm_runtime);
 }
 
 /**
@@ -447,6 +744,76 @@ static jstring NativeSsoHookInfo(JNIEnv *env, jclass) {
     return env->NewStringUTF(buf);
 }
 
+/** Xp.nativeHiddenApiExemptions()：宿主当前的 hidden API 豁免清单（读不到就是空串）。 */
+static jstring NativeHiddenApiExemptions(JNIEnv *env, jclass) {
+    char list[1024];
+    HiddenApiExemptions(env, list, sizeof(list));
+    return env->NewStringUTF(list);
+}
+
+/**
+ * Xp.nativeStealthInfo()：native 侧的痕迹自检。
+ *
+ * 只报事实：自身 ELF 段有没有收敛、最近说了什么（内存环）、hidden API 豁免清单、是否 verbose。
+ * maps/线程/宿主目录的名字由 Java 侧的 Stealth 补全。
+ */
+static jstring NativeStealthInfo(JNIEnv *env, jclass) {
+    char ring[kRingLines][kRingWidth];
+    int lines = 0;
+    int start = 0;
+    pthread_mutex_lock(&g_ring_mu);
+    lines = g_ring_count;
+    start = (g_ring_count < kRingLines) ? 0 : g_ring_next;
+    for (int i = 0; i < lines; ++i) {
+        memcpy(ring[i], g_ring[(start + i) % kRingLines], kRingWidth);
+        ring[i][kRingWidth - 1] = '\0';
+    }
+    pthread_mutex_unlock(&g_ring_mu);
+
+    char hidden[1024];
+    HiddenApiExemptions(env, hidden, sizeof(hidden));
+
+    char out[8192];
+    size_t used = 0;
+    out[0] = '\0';
+    auto append = [&](const char *text) { JsonEscapeAppend(out, sizeof(out), &used, text); };
+    auto raw = [&](const char *text) {
+        if (!text) return;
+        for (const char *p = text; *p && used + 1 < sizeof(out); ++p) out[used++] = *p;
+        out[used] = '\0';
+    };
+    raw("{\"verbose\":");
+    raw(g_verbose_logs ? "true" : "false");
+    raw(",\"log\":");
+    raw(g_verbose_logs ? "\"file\"" : "\"memory\"");
+    raw(",\"sealed\":{\"found\":");
+    raw(g_self_seal.found ? "true" : "false");
+    raw(",\"segments\":");
+    char number[64];
+    snprintf(number, sizeof(number), "%d", g_self_seal.segments);
+    raw(number);
+    raw(",\"sealed\":");
+    snprintf(number, sizeof(number), "%d", g_self_seal.sealed);
+    raw(number);
+    raw(",\"sealed_bytes\":");
+    snprintf(number, sizeof(number), "%llu", g_self_seal.sealed_bytes);
+    raw(number);
+    raw(",\"wx_left\":");
+    snprintf(number, sizeof(number), "%d", g_self_seal.wx_left);
+    raw(number);
+    raw("},\"hidden_api\":\"");
+    append(hidden);
+    raw("\",\"recent\":[");
+    for (int i = 0; i < lines; ++i) {
+        if (i) raw(",");
+        raw("\"");
+        append(ring[i]);
+        raw("\"");
+    }
+    raw("]}");
+    return env->NewStringUTF(out);
+}
+
 /** 把回包交给 Java 侧；返回 true 表示本模块已经消费掉，不要再喂给 QQ 原生会话。 */
 static thread_local bool g_in_sso_reply = false;
 
@@ -491,7 +858,8 @@ static bool StartJava(JNIEnv *env, jobject loader, jobject host, const char *pro
         LOGE("com.satori.qq.Boot not found in the embedded dex");
         return false;
     }
-    jmethodID start = env->GetStaticMethodID(boot, "start", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/String;)V");
+    jmethodID start =
+        env->GetStaticMethodID(boot, "start", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/String;)V");
     if (start == nullptr) {
         LOGE("Boot.start(String, ClassLoader, String) not found");
         return false;
@@ -505,8 +873,10 @@ static bool StartJava(JNIEnv *env, jobject loader, jobject host, const char *pro
     static const JNINativeMethod kXpMethods[] = {
         {"nativeInstallSsoHook", "(Ljava/lang/ClassLoader;)Z", reinterpret_cast<void *>(&NativeInstallSsoHook)},
         {"nativeSsoHookInfo", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeSsoHookInfo)},
+        {"nativeStealthInfo", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeStealthInfo)},
+        {"nativeHiddenApiExemptions", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeHiddenApiExemptions)},
     };
-    if (env->RegisterNatives(xp, kXpMethods, 2) != JNI_OK) {
+    if (env->RegisterNatives(xp, kXpMethods, 4) != JNI_OK) {
         env->ExceptionDescribe();
         env->ExceptionClear();
         LOGE("RegisterNatives(Xp) failed");
@@ -529,7 +899,7 @@ static bool StartJava(JNIEnv *env, jobject loader, jobject host, const char *pro
 
 static void *BootstrapThread(void *) {
     // 线程名从 /proc/<pid>/task/*/comm 读得到；不取默认名（会继承 zygote），用宿主里遍地都是的池名。
-    pthread_setname_np(pthread_self(), "pool-4-thread-5");
+    pthread_setname_np(pthread_self(), StealthThreadName());
     bool attached = false;
     JNIEnv *env = GetEnv(&attached);
     if (env == nullptr) {
@@ -537,9 +907,11 @@ static void *BootstrapThread(void *) {
         return nullptr;
     }
 
-    // 先放开 hidden API：下面要问的 ActivityThread 那几个入口都是 hidden 的。
-    ExemptHiddenApis(env);
+    // 环境变量、自身 RWX 与落盘日志在这一步收敛；之后才启动 Java 侧。
+    StealthInit();
 
+    // ActivityThread 的那几个入口都用 JNI 调（GetStaticMethodID / CallStaticObjectMethod），
+    // 不经过 Java 反射，也就完全不需要 setHiddenApiExemptions。
     jobject app = WaitForApplication(env, 120000);
     if (app == nullptr) {
         NLog("Application never appeared");
@@ -571,23 +943,52 @@ static void *BootstrapThread(void *) {
     return nullptr;
 }
 
+static bool StringEquals(JNIEnv *env, jstring value, const char *expected, const char *alias = nullptr) {
+    if (value == nullptr || env->ExceptionCheck()) return false;
+    const char *text = env->GetStringUTFChars(value, nullptr);
+    if (text == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return false;
+    }
+    const bool match = !strcmp(text, expected) || (alias != nullptr && !strcmp(text, alias));
+    env->ReleaseStringUTFChars(value, text);
+    return match;
+}
+
 class SatoriModule : public zygisk::ModuleBase {
 public:
     void onLoad(zygisk::Api *api, JNIEnv *env) override {
         api_ = api;
         env_ = env;
-        env->GetJavaVM(&g_vm);
+        if (env != nullptr) env->GetJavaVM(&g_vm);
     }
 
+    // 只注入 QQ 主进程、只注入 Android 主用户。
+    //
+    // 从 0.57.0 起不再进 :MSF / :qzone / :peak 等子进程：那套能力（会话、SSO 回包、通知、
+    // 保活）本来就只有主进程在用，多注入一个进程只是多一处可被扫到的映射与线程。
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
-        if (args == nullptr || args->nice_name == nullptr || env_ == nullptr) return;
-        const char *name = env_->GetStringUTFChars(args->nice_name, nullptr);
-        if (name == nullptr) return;
-        if (strncmp(name, kTarget, strlen(kTarget)) == 0) {
-            strncpy(g_process, name, sizeof(g_process) - 1);
+        const bool denylisted = api_ != nullptr && (api_->getFlags() & zygisk::PROCESS_ON_DENYLIST);
+        if (args != nullptr && env_ != nullptr) {
+            const char *n = args->nice_name ? env_->GetStringUTFChars(args->nice_name, nullptr) : nullptr;
+            const char *d = args->app_data_dir ? env_->GetStringUTFChars(args->app_data_dir, nullptr) : nullptr;
+            LOGE("pre uid=%d child=%d deny=%d name=%s data=%s", args->uid,
+                 args->is_child_zygote != nullptr && *args->is_child_zygote, denylisted ? 1 : 0,
+                 n ? n : "(null)", d ? d : "(null)");
+            if (n) env_->ReleaseStringUTFChars(args->nice_name, n);
+            if (d) env_->ReleaseStringUTFChars(args->app_data_dir, d);
         }
-        env_->ReleaseStringUTFChars(args->nice_name, name);
-        if (g_process[0] != '\0') ReadModuleConfig();
+        const bool target = args != nullptr && env_ != nullptr && !denylisted && args->uid >= 10000 &&
+                            args->uid < 20000 && !(args->is_child_zygote != nullptr && *args->is_child_zygote) &&
+                            StringEquals(env_, args->nice_name, kTarget) &&
+                            StringEquals(env_, args->app_data_dir, kPrimaryData, kPrimaryDataAlias);
+        if (!target) {
+            if (api_ != nullptr) api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+            return;
+        }
+        snprintf(g_process, sizeof(g_process), "%s", kTarget);
+        ReadModuleConfig();
+        g_verbose_logs = JsonBool(g_config, "verbose_logs");
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
@@ -611,9 +1012,12 @@ private:
         bool ok = fd >= 0;
         while (ok) {
             ssize_t n = read(fd, g_config + used, sizeof(g_config) - 1 - used);
-            if (n < 0) ok = false;
-            else if (n == 0) break;
-            else if ((used += static_cast<size_t>(n)) >= sizeof(g_config) - 1) ok = false;
+            if (n < 0)
+                ok = false;
+            else if (n == 0)
+                break;
+            else if ((used += static_cast<size_t>(n)) >= sizeof(g_config) - 1)
+                ok = false;
         }
         g_config[ok ? used : 0] = '\0';
         if (fd >= 0) close(fd);

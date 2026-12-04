@@ -482,6 +482,8 @@ final class Monitor {
                 .put("send", qq.sendDiag())
                 .put("kernel_foreground", qq.kernelForegroundDiag())
                 .put("name_guard", nameGuard)
+                // 痕迹自检摘要：宿主自己能不能按名字扫到模块（明细在 internal/stealth）。
+                .put("stealth", Stealth.summary())
                 // 模块自己发的 SSO 请求失败了几条。`session_errors` 涨了说明有请求
                 // 撞上 QQ 认「票据失效」的那组错误码——即「接口层把会话打废」，
                 // 而不是环境检测。这是把踢线成因分开的判据，详见 PacketSvc。
@@ -530,6 +532,7 @@ final class Monitor {
                 .put("keepalive", Keepalive.diag())
                 // QQ 自己的环境结论（只读探针）
                 .put("qsec", EnvProbe.snapshot())
+                .put("stealth", Stealth.snapshot())
                 .put("inbound", inbound.stats())
                 .put("outbound_guard_ok", true);
     }

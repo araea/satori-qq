@@ -35,7 +35,25 @@ final class QqUpgrade {
     synchronized void observe(String version, JSONObject compat) {
         if (version == null || version.isEmpty() || compat == null || compat.has("error")) return;
         String known = state.optString("version", "");
-        if (version.equals(known)) return;
+        if (version.equals(known)) {
+            // 同一版本的自检结论会变（例如模块修好之后从 190/192 变成 190/190）。
+            // 保留升级时的 from/changed_at，只刷新 compat 结论，healthz 才不会一直挂着旧的 false。
+            JSONArray missingNow = compat.optJSONArray("missing");
+            if (state.optBoolean("compat_ok") != compat.optBoolean("ok")
+                    || state.optInt("compat_passed") != compat.optInt("passed")
+                    || state.optInt("compat_total") != compat.optInt("total")) {
+                try {
+                    state.put("compat_ok", compat.optBoolean("ok"))
+                            .put("compat_passed", compat.optInt("passed"))
+                            .put("compat_total", compat.optInt("total"))
+                            .put("missing", missingNow == null ? new JSONArray() : missingNow);
+                    save(state);
+                } catch (Throwable t) {
+                    L.e("qq-version compat refresh", t);
+                }
+            }
+            return;
+        }
         try {
             JSONArray missing = compat.optJSONArray("missing");
             JSONObject next = new JSONObject()

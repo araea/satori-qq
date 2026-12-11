@@ -14,13 +14,36 @@ final class Directory {
     private final QQClient qq;
     private final MsgStore store;
     private final Map<Long, String> groupNames = new ConcurrentHashMap<>();
+    /**
+     * 大群的成员 JSON 重建一次要几十到上百毫秒（1592 人的群约 23KB）。成员表与成员资料的
+     * 版本号没变、又没要求 refresh 时，直接复用同一份数组；Json.page 只读不写，可以安全共享。
+     */
+    private static final long MEMBER_PAGE_TTL_MS = 5_000L;
+    private final Map<Long, MemberPage> memberPages = new ConcurrentHashMap<>();
+
+    private static final class MemberPage {
+        final JSONArray data;
+        final long epoch;
+        final long at;
+        MemberPage(JSONArray data, long epoch) {
+            this.data = data;
+            this.epoch = epoch;
+            this.at = System.currentTimeMillis();
+        }
+        boolean usable(long currentEpoch) {
+            return epoch == currentEpoch && System.currentTimeMillis() - at < MEMBER_PAGE_TTL_MS;
+        }
+    }
 
     Directory(QQClient qq, MsgStore store) {
         this.qq = qq;
         this.store = store;
     }
 
-    void reset() { groupNames.clear(); }
+    void reset() {
+        groupNames.clear();
+        memberPages.clear();
+    }
 
     void rememberGroup(long groupId, String name) {
         if (groupId != 0 && name != null && !name.isEmpty()) groupNames.put(groupId, name);
@@ -377,12 +400,21 @@ final class Directory {
      * 否则用 QQ 本地缓存——缓存里的「最后发言」可能停在上次打开成员列表的时候。
      */
     JSONArray members(JSONObject p) throws Exception {
+        long groupId = guildId(p);
         boolean refresh = p.optBoolean("refresh", false) && p.optString("next", "").isEmpty();
-        JSONArray src = groupMemberList(guildId(p), refresh);
+        long epoch = qq.memberEpoch(groupId);
+        if (!refresh) {
+            MemberPage cached = memberPages.get(groupId);
+            if (cached != null && cached.usable(epoch)) return cached.data;
+        }
+        JSONArray src = groupMemberList(groupId, refresh);
         JSONArray data = new JSONArray();
         for (int i = 0; i < src.length(); i++) {
             JSONObject m = src.optJSONObject(i);
             if (m != null) data.put(memberShape(m));
+        }
+        if (memberPages.size() < 64 || memberPages.containsKey(groupId)) {
+            memberPages.put(groupId, new MemberPage(data, epoch));
         }
         return data;
     }

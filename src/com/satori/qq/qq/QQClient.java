@@ -15,8 +15,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -129,6 +127,8 @@ public final class QQClient {
             groupMemberCache = new ConcurrentHashMap<>();
     /** 每个群的成员表是什么时候拉的（毫秒）：旧了就在后台换新，身份变动不至于一直报旧的。 */
     private final ConcurrentHashMap<Long, Long> groupMemberFetchedAt = new ConcurrentHashMap<>();
+    /** 每个群成员表的版本号：成员资料一变就加一，Directory 用它判断缓存还能不能用。 */
+    private final ConcurrentHashMap<Long, Long> memberEpoch = new ConcurrentHashMap<>();
     /** 账号自己在各群的身份，取自群资料的 memberRole；用来发现「自己被设成 / 取消管理员」。 */
     private final ConcurrentHashMap<Long, String> ownRoles = new ConcurrentHashMap<>();
     public static final long MEMBER_CACHE_FRESH_MS = 10 * 60_000L;
@@ -174,6 +174,111 @@ public final class QQClient {
      * 调用方只能等满超时、拿回一个空列表——看上去像「这个群没有文件」。
      */
     private final ArrayDeque<Object> fileLists = new ArrayDeque<>();
+
+    /**
+     * 群监听器里「只有动作、没有回调」的三类结果：禁言名单、群等级、群扩展列表。
+     * 内核的 getGroupShutUpMemberList / getGroupMemberLevelInfo / getGroupExtList 只回
+     * onResult(code,msg)，真正的内容走 IKernelGroupListener；过去代码等回调，等不到就
+     * 15 秒超时。这里按动作名 + 群号收进一个有界信箱，调用方先发动作再来取。
+     */
+    public static final class GroupEvent {
+        public final String kind;
+        public final long group;
+        public final Object payload;
+        public final long atMs;
+        GroupEvent(String kind, long group, Object payload) {
+            this.kind = kind;
+            this.group = group;
+            this.payload = payload;
+            this.atMs = System.currentTimeMillis();
+        }
+    }
+
+    private final ArrayDeque<GroupEvent> groupEvents = new ArrayDeque<>();
+
+    private void deliverGroupEvent(String kind, long group, Object payload) {
+        if (payload == null) return;
+        synchronized (groupEvents) {
+            groupEvents.addLast(new GroupEvent(kind, group, payload));
+            while (groupEvents.size() > 64) groupEvents.removeFirst();
+            groupEvents.notifyAll();
+        }
+    }
+
+    /** 丢掉之前失败的调用留下的同类事件，避免下一次动作读到旧结果。 */
+    public void clearGroupEvents(String kind, long group) {
+        synchronized (groupEvents) {
+            groupEvents.removeIf(e -> e.kind.equals(kind) && (group == 0 || e.group == group));
+        }
+    }
+
+    /** 等一条群监听器结果；超时返回 null。 */
+    public Object takeGroupEvent(String kind, long group, long timeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (groupEvents) {
+            while (true) {
+                for (Iterator<GroupEvent> it = groupEvents.iterator(); it.hasNext(); ) {
+                    GroupEvent e = it.next();
+                    if (!e.kind.equals(kind)) continue;
+                    if (group != 0 && e.group != group) continue;
+                    it.remove();
+                    return e.payload;
+                }
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return null;
+                groupEvents.wait(left);
+            }
+        }
+    }
+
+    /**
+     * 群文件搜索的结果走 IKernelMsgListener.onSearchGroupFileInfoUpdate，按
+     * searchGroupFile() 返回的 reqId 取。ISearchGroupFileCallback 只回 ack，不是结果。
+     */
+    public static final class SearchHit {
+        public final int reqId;
+        public final Object result;
+        SearchHit(int reqId, Object result) { this.reqId = reqId; this.result = result; }
+    }
+
+    private final ArrayDeque<SearchHit> searchHits = new ArrayDeque<>();
+
+    private void deliverSearchHit(Object result) {
+        if (result == null) return;
+        int reqId = 0;
+        try { reqId = Ref.asInt(ref.get(result, "reqId")); } catch (Throwable ignore) {}
+        synchronized (searchHits) {
+            searchHits.addLast(new SearchHit(reqId, result));
+            while (searchHits.size() > 16) searchHits.removeFirst();
+            searchHits.notifyAll();
+        }
+    }
+
+    /** 丢掉上一次失败调用留下的搜索结果；调用方在发起新搜索前清一次。 */
+    public void clearSearchHits() {
+        synchronized (searchHits) { searchHits.clear(); }
+    }
+
+    public Object takeSearchHit(int reqId, long timeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        synchronized (searchHits) {
+            while (true) {
+                for (Iterator<SearchHit> it = searchHits.iterator(); it.hasNext(); ) {
+                    SearchHit hit = it.next();
+                    if (reqId != 0 && hit.reqId != reqId) continue;
+                    it.remove();
+                    return hit.result;
+                }
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return null;
+                searchHits.wait(left);
+            }
+        }
+    }
+
+    public void forgetTransWait(String fileId) {
+        if (fileId != null && !fileId.isEmpty()) transWaits.remove(fileId);
+    }
 
     public Object takeGroupFileList(int reqId, long groupCode, long timeoutMs) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -598,6 +703,10 @@ public final class QQClient {
                     deliverGroupFileList(args[0]);
                     return def(m);
                 }
+                if ("onSearchGroupFileInfoUpdate".equals(name) && args != null && args.length > 0) {
+                    deliverSearchHit(args[0]);
+                    return def(m);
+                }
                 Listener l = listener;
                 if (args != null && args.length > 0) {
                     if (("onMsgInfoListUpdate".equals(name) || "onMsgInfoListAdd".equals(name)
@@ -737,8 +846,18 @@ public final class QQClient {
         return loggedIn == null || loggedIn;
     }
 
-    /** Own-task inspection needs no cross-app task permission and catches stale sessions on LoginActivity. */
+    private volatile long lastLoginActivityCheckMs;
+    private volatile boolean lastLoginActivityOnTop;
+
+    /**
+     * Own-task inspection needs no cross-app task permission and catches stale sessions on LoginActivity.
+     * getAppTasks() is a system-server binder call; monitor asks every second, but the top activity
+     * cannot change usefully faster than a few seconds, so cache the answer for 5s.
+     */
     private boolean loginActivityOnTop() {
+        long now = System.currentTimeMillis();
+        if (now - lastLoginActivityCheckMs < 5000L) return lastLoginActivityOnTop;
+        lastLoginActivityCheckMs = now;
         try {
             Object app = ref.callS(MOBILEQQ, "getMobileQQ");
             if (!(app instanceof Context)) return false;
@@ -747,10 +866,13 @@ public final class QQClient {
             for (ActivityManager.AppTask task : am.getAppTasks()) {
                 ActivityManager.RecentTaskInfo info = task.getTaskInfo();
                 ComponentName top = info == null ? null : info.topActivity;
-                if (top != null && "com.tencent.mobileqq.activity.LoginActivity".equals(top.getClassName()))
+                if (top != null && "com.tencent.mobileqq.activity.LoginActivity".equals(top.getClassName())) {
+                    lastLoginActivityOnTop = true;
                     return true;
+                }
             }
         } catch (Throwable ignore) {}
+        lastLoginActivityOnTop = false;
         return false;
     }
     private String tryStr(Object o, String m) { try { return Ref.asStr(ref.call(o, m)); } catch (Throwable t) { return null; } }
@@ -1023,20 +1145,19 @@ public final class QQClient {
                 }
                 return null;
             });
-            try {
-                String pre = describeElements(elements);
-                L.e("sendMsg pre " + pre.replace("\n", " | "), null);
-                // 落盘只在 verbose 下做，且写进 app 私有目录：原来无条件写外部
-                // Android/data 下那个路径，那个目录一旦不可写就每次发消息抛一次
-                // FileNotFoundException（logcat 里连着整串栈），既是噪声也是暴露面。
-                if (L.verbose()) {
+            // 发送前诊断只在 verbose 下做。describeElements 会逐个元素读字段，普通文本
+            // 也要跑一遍反射；过去它无条件执行并把整行写进 logcat，是每次发送的固定开销。
+            if (L.verbose()) {
+                try {
+                    String pre = describeElements(elements);
+                    L.i("sendMsg pre " + pre.replace("\n", " | "));
                     Paths.ensure();
                     try (FileWriter w = new FileWriter(LAST_SEND_DUMP, false)) {
                         w.write("PRE\n" + pre);
                     }
+                } catch (Throwable t0) {
+                    L.e("sendMsg pre dump", t0);
                 }
-            } catch (Throwable t0) {
-                L.e("sendMsg pre dump", t0);
             }
             HashMap<Integer, Object> attrs = buildSendMsgAttrs(chatType, peerUid);
             if (foreground != null) foreground.refresh();
@@ -1068,52 +1189,6 @@ public final class QQClient {
     }
 
     private static final File LAST_SEND_DUMP = Paths.of("last-send.txt");
-
-    /** Write kernel-stored element types/pic fields after send (no peer identifiers). */
-    public void dumpSent(int chatType, String peerUid, long msgId) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("msgId=").append(msgId).append(" chatType=").append(chatType).append('\n');
-        Object rec = null;
-        for (int i = 0; i < 6; i++) {
-            if (i > 0) {
-                try { Thread.sleep(250); } catch (InterruptedException ignore) {}
-            }
-            MsgListResult got = getMsgsByMsgId(chatType, peerUid, msgId);
-            int n = got.records == null ? -1 : got.records.size();
-            sb.append("try").append(i).append(" code=").append(got.code).append(" n=").append(n);
-            if (got.msg != null && !got.msg.isEmpty()) sb.append(" ").append(got.msg);
-            sb.append('\n');
-            if (got.records != null && !got.records.isEmpty()) {
-                rec = got.records.get(0);
-                break;
-            }
-        }
-        if (rec != null) {
-            try { Media.repairSentPtt(ref, rec); } catch (Throwable t) { L.e("repairSentPtt", t); }
-            sb.append(describeRecord(rec));
-        } else sb.append("no record\n");
-        L.e("dumpSent " + sb.toString().replace("\n", " | "), null);
-        // The logcat line above is the diagnostic; the file was a second copy of it. Writing it
-        // costs a read+rewrite per send and leaves a file named after the module in Android/data,
-        // so it is verbose-only now.
-        if (!L.verbose()) return;
-        try {
-            String pre = "";
-            File dump = LAST_SEND_DUMP;
-            if (dump.isFile()) {
-                byte[] raw = Files.readAllBytes(dump.toPath());
-                pre = new String(raw, StandardCharsets.UTF_8);
-            }
-            try (FileWriter w = new FileWriter(dump, false)) {
-                w.write(pre);
-                if (!pre.endsWith("\n")) w.write("\n");
-                w.write("POST\n");
-                w.write(sb.toString());
-            }
-        } catch (Throwable t) {
-            L.e("dumpSent write", t);
-        }
-    }
 
     public String describeElements(List<?> list) {
         StringBuilder sb = new StringBuilder();
@@ -2098,10 +2173,25 @@ public final class QQClient {
                             && args[2] instanceof Map<?, ?> changed) {
                         memberInfoChanged(Ref.asLong(args[0]), changed);
                     }
+                    if ("onShutUpMemberListChanged".equals(name) && args != null && args.length >= 2
+                            && args[0] instanceof Number) {
+                        deliverGroupEvent("shutup", Ref.asLong(args[0]), args[1]);
+                    }
+                    if ("onGroupMemberLevelInfoChange".equals(name) && args != null && args.length >= 2
+                            && args[0] instanceof Number) {
+                        deliverGroupEvent("level", Ref.asLong(args[0]), args[1]);
+                    }
+                    if ("onGroupExtListUpdate".equals(name) && args != null && args.length >= 2) {
+                        deliverGroupEvent("ext", 0, args[1]);
+                    }
                     Listener l = listener;
                     if (l != null && args != null) {
-                        if ("onMemberListChange".equals(name) && args.length >= 1 && args[0] != null)
+                        if ("onMemberListChange".equals(name) && args.length >= 1 && args[0] != null) {
+                            try {
+                                bumpMemberEpoch(Ref.asLong(ref.get(args[0], "groupCode")));
+                            } catch (Throwable ignore) {}
                             l.onMemberListChange(args[0]);
+                        }
                         if ("onGroupListUpdate".equals(name) && args.length >= 2
                                 && args[1] instanceof List)
                             l.onGroupListUpdate(args[0], (List<?>) args[1]);
@@ -2272,6 +2362,19 @@ public final class QQClient {
                 }
                 Map<String, Object> result = (Map<String, Object>) holder[0];
                 if (result != null) {
+                    // 一个 2000 人群的成员表不小；只保留最近用到的几十个群，别让长期运行的进程
+                    // 因为见过几百个群而把成员对象一直攒着。
+                    if (groupMemberCache.size() >= 48 && !groupMemberCache.containsKey(groupCode)) {
+                        Long oldest = null;
+                        for (Map.Entry<Long, Long> e : groupMemberFetchedAt.entrySet()) {
+                            if (oldest == null || e.getValue() < groupMemberFetchedAt.get(oldest)) oldest = e.getKey();
+                        }
+                        if (oldest != null) {
+                            groupMemberCache.remove(oldest);
+                            groupMemberFetchedAt.remove(oldest);
+                            ownRoles.remove(oldest);
+                        }
+                    }
                     Map<String, Object> previous = groupMemberCache.put(groupCode, result);
                     groupMemberFetchedAt.put(groupCode, System.currentTimeMillis());
                     if (previous != null) compareRoles(groupCode, previous, result.values());
@@ -2374,8 +2477,18 @@ public final class QQClient {
     }
 
     /** 内核推来的成员资料变更：并进成员表，身份变了的报出去。 */
+    public long memberEpoch(long groupCode) {
+        Long v = memberEpoch.get(groupCode);
+        return v == null ? 0 : v;
+    }
+
+    private void bumpMemberEpoch(long groupCode) {
+        if (groupCode != 0) memberEpoch.merge(groupCode, 1L, Long::sum);
+    }
+
     private void memberInfoChanged(long groupCode, Map<?, ?> changed) {
         if (groupCode == 0 || changed.isEmpty()) return;
+        bumpMemberEpoch(groupCode);
         Map<String, Object> members = groupMemberCache.get(groupCode);
         if (members == null) return;
         Map<String, Object> merged = new HashMap<>(members);
@@ -2402,9 +2515,14 @@ public final class QQClient {
         }
     }
 
-    /** History conversion may wait once so its role metadata is correct on the first page. */
+    /**
+     * History conversion may wait briefly so its role metadata is correct on the first page.
+     * It used to wait the full 15s member-list timeout; a first message.list after restart
+     * then looked like a timeout. Cap the blocking wait at 2s and refresh in the background.
+     */
     public void ensureGroupMembers(long groupCode) {
-        if (groupCode != 0 && !groupMemberCache.containsKey(groupCode)) getAllMembers(groupCode);
+        if (groupCode == 0 || groupMemberCache.containsKey(groupCode)) return;
+        if (getAllMembers(groupCode, false, 2_000L) == null) refreshGroupMembersAsync(groupCode, true);
     }
 
     /** Cached group simple-infos; triggers a refresh and waits briefly if the cache is empty. */

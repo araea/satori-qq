@@ -98,6 +98,9 @@ final class HttpRoutes {
         } catch (ApiError e) {
             Map<String, String> extra = e.retryAfter > 0 ? Map.of("Retry-After", String.valueOf(e.retryAfter)) : null;
             return HttpResult.error(e.http(), e.slug, e.getMessage(), extra);
+        } catch (IllegalArgumentException e) {
+            // 参数缺失 / 格式不对是调用方的问题，不是服务端错误。扩展动作大量用这个异常。
+            return HttpResult.error(400, e.getMessage());
         } catch (IllegalStateException e) {
             return HttpResult.error(500, e.getMessage());
         } catch (Throwable t) {

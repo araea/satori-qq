@@ -967,6 +967,12 @@ public:
     //
     // 从 0.57.0 起不再进 :MSF / :qzone / :peak 等子进程：那套能力（会话、SSO 回包、通知、
     // 保活）本来就只有主进程在用，多注入一个进程只是多一处可被扫到的映射与线程。
+    //
+    // PROCESS_ON_DENYLIST 只说明「这个进程在加载器的名单里」，不代表加载器没执行策略：
+    // Zygisk Next / KernelSU 已经决定要不要把模块递进来。过去在这里再拒绝一次，QQ 被加进
+    // 名单后就再也起不来服务（2026-12-11 实测：重启后 deny=1，端口消失，而机器上并没有
+    // 任何模块级错误日志）。与 satori-wx 保持一致：既然回调到了，就按主进程/主用户条件判断，
+    // 名单是否生效交给加载器。
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
         const bool denylisted = api_ != nullptr && (api_->getFlags() & zygisk::PROCESS_ON_DENYLIST);
         if (args != nullptr && env_ != nullptr) {
@@ -978,7 +984,7 @@ public:
             if (n) env_->ReleaseStringUTFChars(args->nice_name, n);
             if (d) env_->ReleaseStringUTFChars(args->app_data_dir, d);
         }
-        const bool target = args != nullptr && env_ != nullptr && !denylisted && args->uid >= 10000 &&
+        const bool target = args != nullptr && env_ != nullptr && args->uid >= 10000 &&
                             args->uid < 20000 && !(args->is_child_zygote != nullptr && *args->is_child_zygote) &&
                             StringEquals(env_, args->nice_name, kTarget) &&
                             StringEquals(env_, args->app_data_dir, kPrimaryData, kPrimaryDataAlias);

@@ -23,6 +23,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from dexlib import load  # noqa: E402
 
 ARCHIVE = pathlib.Path.home() / 'archive/qq-apk'
+if not ARCHIVE.is_dir():
+    ARCHIVE = pathlib.Path.home() / 'dev/legacy/archive/qq-apk'
 CACHE = pathlib.Path.home() / '.cache/satori-qq'
 KERNEL = ('Lcom/tencent/qqnt/kernel/nativeinterface/', 'Lcom/tencent/qqnt/kernelpublic/nativeinterface/')
 SHORT = re.compile(r'Lcom/tencent/qqnt/kernel(?:public)?/nativeinterface/')

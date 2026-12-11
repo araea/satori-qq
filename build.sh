@@ -11,7 +11,16 @@
 set -e
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 R=${SATORI_QQ_ROOT:-$SCRIPT_DIR}
-ANDROID_JAR=/data/data/com.termux/files/home/android/platform/android-35/android.jar
+# Android SDK 的 android.jar：优先 ANDROID_JAR，其次仓库旁的 ~/dev/android，最后是旧路径。
+if [ -z "${ANDROID_JAR:-}" ]; then
+  for c in "$HOME/dev/android/platform/android-35/android.jar" \
+           "$HOME/android/platform/android-35/android.jar" \
+           "${ANDROID_HOME:-}/platforms/android-35/android.jar" \
+           "/data/data/com.termux/files/home/dev/android/platform/android-35/android.jar"; do
+    [ -f "$c" ] && { ANDROID_JAR=$c; break; }
+  done
+fi
+[ -f "${ANDROID_JAR:-}" ] || { echo "找不到 android-35/android.jar，设 ANDROID_JAR 指过去" >&2; exit 1; }
 R8=$R/libs/r8.jar
 OUT=${SATORI_QQ_OUT:-$R/build}
 MODULE=$OUT/module

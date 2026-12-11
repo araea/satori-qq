@@ -251,12 +251,12 @@ public final class AudioTranscoder {
         FileInputStream input = null;
         FileOutputStream output = null;
         try {
-            // Match QQ's own audio-processor lifecycle. b() initializes the pipe/buffers and
+            // Match QQ's own audio-processor lifecycle. init() initializes the pipe/buffers and
             // creates the native codec handle; calling SilkEncoderNew directly skips state that
             // libcodecsilk expects on recent builds.
-            ref.call(codec, "b", TARGET_RATE, SILK_BITRATE, TARGET_CHANNELS);
+            initSilk(ref, codec, TARGET_RATE, SILK_BITRATE, TARGET_CHANNELS);
             initialized = true;
-            handle = ref.getLong(codec, "r");
+            handle = silkHandle(ref, codec);
             if (handle == 0) throw new IllegalStateException("SilkEncoderNew returned 0");
             input = new FileInputStream(pcm);
             output = new FileOutputStream(silk);
@@ -278,7 +278,7 @@ public final class AudioTranscoder {
         } finally {
             if (input != null) try { input.close(); } catch (Throwable ignore) {}
             if (output != null) try { output.close(); } catch (Throwable ignore) {}
-            if (initialized) try { ref.call(codec, "d"); } catch (Throwable ignore) {}
+            if (initialized) closeSilk(ref, codec);
         }
     }
 
@@ -385,11 +385,11 @@ public final class AudioTranscoder {
         RandomAccessFile raf = null;
         FileOutputStream out = null;
         try {
-            // Exactly mirror SilkPlayerThread: b(sampleRate, 0, 1), then c() for each frame.
+            // Exactly mirror SilkPlayerThread: init(sampleRate, 0, 1), then decode() for each frame.
             // Direct SilkDecoderNew calls bypass wrapper initialization and assert in libcodecsilk.
-            ref.call(codec, "b", TARGET_RATE, 0, TARGET_CHANNELS);
+            initSilk(ref, codec, TARGET_RATE, 0, TARGET_CHANNELS);
             initialized = true;
-            if (ref.getLong(codec, "r") == 0) throw new IllegalStateException("Silk decoder not initialized");
+            if (silkHandle(ref, codec) == 0) throw new IllegalStateException("Silk decoder not initialized");
             raf = new RandomAccessFile(silk, "r");
             byte[] head = new byte[(int) Math.min(16, raf.length())];
             raf.readFully(head);
@@ -408,14 +408,51 @@ public final class AudioTranscoder {
                 int blk = lo | (hi << 8);
                 if (blk <= 0 || blk == 0xFFFF || blk > silkBuf.length) break;
                 raf.readFully(silkBuf, 0, blk);
-                int n = Ref.asInt(ref.call(codec, "c", silkBuf, pcmBuf, blk, pcmBuf.length));
+                int n = decodeSilkFrame(ref, codec, silkBuf, pcmBuf, blk, pcmBuf.length);
                 if (n > 0) out.write(pcmBuf, 0, Math.min(n, pcmBuf.length));
                 else out.write(new byte[PCM_FRAME]);
             }
         } finally {
             if (raf != null) try { raf.close(); } catch (Throwable ignore) {}
             if (out != null) try { out.close(); } catch (Throwable ignore) {}
-            if (initialized) try { ref.call(codec, "d"); } catch (Throwable ignore) {}
+            if (initialized) closeSilk(ref, codec);
+        }
+    }
+
+    /**
+     * QQ 9.3.95 把 SilkCodecWrapper 的混淆名换成了可读名：b→init、d→deleteCodec、c→decode，
+     * 保存 native 句柄的字段也从 r 换成 e。9.3.90 及更早仍是旧名，两条都试，只对
+     * NoSuchMethodError / NoSuchFieldError 回退。
+     */
+    private static void initSilk(Ref ref, Object codec, int rate, int bitrate, int channels) throws Exception {
+        try {
+            ref.call(codec, "init", rate, bitrate, channels);
+        } catch (NoSuchMethodError legacy) {
+            ref.call(codec, "b", rate, bitrate, channels);
+        }
+    }
+
+    private static long silkHandle(Ref ref, Object codec) {
+        long handle = ref.getLong(codec, "e");
+        return handle != 0 ? handle : ref.getLong(codec, "r");
+    }
+
+    private static int decodeSilkFrame(Ref ref, Object codec, byte[] silk, byte[] pcm, int len, int cap)
+            throws Exception {
+        try {
+            return Ref.asInt(ref.call(codec, "decode", silk, pcm, len, cap));
+        } catch (NoSuchMethodError legacy) {
+            return Ref.asInt(ref.call(codec, "c", silk, pcm, len, cap));
+        }
+    }
+
+    private static void closeSilk(Ref ref, Object codec) {
+        try {
+            ref.call(codec, "deleteCodec");
+        } catch (NoSuchMethodError legacy) {
+            try { ref.call(codec, "d"); } catch (Throwable ignore) {}
+        } catch (Throwable ignore) {
+            // 关闭失败不该盖住转码本身的错误
         }
     }
 

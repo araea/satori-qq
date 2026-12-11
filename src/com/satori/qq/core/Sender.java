@@ -158,21 +158,16 @@ final class Sender {
             throws Exception {
         if (r.code != 0) throw ApiError.failed("send failed (code=" + r.code + "): " + r.msg);
         String peer = peerUid != null && !peerUid.isEmpty() ? peerUid : String.valueOf(peerUin);
-        Object fetched = null;
-        try {
-            fetched = qq.fetchRecord(chatType, peer, r.msgId);
-            qq.dumpSent(chatType, peer, r.msgId);
-        } catch (Throwable t) {
-            L.e("dumpSent", t);
-        }
+        // 回声（onAddSendMsg / onMsgUpdates）会把真正的 MsgRecord 并入这条登记；这里只落
+        // 调用方马上要的 id 与频道，不再同步回查内核。回查过去要做 6 次 getMsgsByMsgId
+        // （每次间隔 250ms）再加 dumpSent 的 6 次，一次普通文本发送因此要多等半秒。
         MsgStore.Rec rec = new MsgStore.Rec();
         rec.chatType = chatType;
         rec.peerUin = peerUin;
         rec.peerUid = peer;
         rec.msgId = r.msgId;
         rec.senderUin = identity.selfUin();
-        rec.msgRecord = fetched;
-        if (fetched != null) rec.msgSeq = qq.ref.getLong(Convert.unwrapRecord(fetched), "msgSeq");
+        rec.msgTime = r.msgId == 0 ? 0 : System.currentTimeMillis() / 1000L;
         rec.content = content == null ? "" : content;
         rec.contentIsElements = !rec.content.isEmpty();
         int id = store.put(rec);

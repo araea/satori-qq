@@ -1,5 +1,7 @@
 package com.satori.qq.xp;
 
+import org.json.JSONObject;
+
 /**
  * 本进程的运行环境：宿主（QQ）的 classloader，以及到 native 侧那几个 JNI 入口。
  *
@@ -74,11 +76,11 @@ public final class Xp {
      * native 侧的痕迹自检：自身 ELF 段收敛、最近的启动记录（内存环）、hidden API 豁免清单。
      * 解析失败或模块自己的进程里没注册时返回带 {@code error} 的对象。
      */
-    public static org.json.JSONObject stealthInfo() {
-        org.json.JSONObject out = new org.json.JSONObject();
+    public static JSONObject stealthInfo() {
+        JSONObject out = new JSONObject();
         try {
             String text = nativeStealthInfo();
-            if (text != null && !text.isEmpty()) return new org.json.JSONObject(text);
+            if (text != null && !text.isEmpty()) return new JSONObject(text);
             out.put("error", "unavailable");
         } catch (Throwable t) {
             try {

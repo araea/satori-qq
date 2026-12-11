@@ -40,6 +40,8 @@ public final class Media {
     private static final String FALLBACK_TMP_DIR =
             "/sdcard/Android/data/com.tencent.mobileqq/cache/nt-media-tmp";
 
+    private static volatile File cachedTempDir;
+
     /** Resolve through the host application's cache directory instead of a module-named path. */
     private static File tempDir() {
         // Tests (and nothing else) point this at a scratch directory: the host cache dir does not exist off-device.
@@ -48,18 +50,24 @@ public final class Media {
             File dir = new File(forced);
             if (dir.isDirectory() || dir.mkdirs()) return dir;
         }
+        File cached = cachedTempDir;
+        if (cached != null && cached.isDirectory()) return cached;
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = at.getDeclaredMethod("currentApplication").invoke(null);
             if (app instanceof Context) {
                 File dir = new File(((Context) app).getCacheDir(), "nt-media-tmp");
-                if (dir.isDirectory() || dir.mkdirs()) return dir;
+                if (dir.isDirectory() || dir.mkdirs()) {
+                    cachedTempDir = dir;
+                    return dir;
+                }
             }
         } catch (Throwable t) {
             L.e("resolve media cache", t);
         }
         File dir = new File(FALLBACK_TMP_DIR);
         dir.mkdirs();
+        cachedTempDir = dir;
         return dir;
     }
 

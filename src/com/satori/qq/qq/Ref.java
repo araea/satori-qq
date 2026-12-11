@@ -3,9 +3,14 @@ package com.satori.qq.qq;
 import com.satori.qq.xp.Reflect;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Thin reflection facade bound to QQ's ClassLoader (all QQ classes are obfuscated / off-classpath). */
 public final class Ref {
+    /** getOrNull 的字段解析缓存：消息/事件转换每条记录要读几十个字段，逐次 getDeclaredField 很贵。 */
+    private static final Object MISSING = new Object();
+    private static final ConcurrentHashMap<String, Object> OPTIONAL_FIELDS = new ConcurrentHashMap<>();
+
     public final ClassLoader cl;
     public Ref(ClassLoader cl) { this.cl = cl; }
 
@@ -31,18 +36,31 @@ public final class Ref {
      */
     public Object getOrNull(Object o, String f) {
         if (o == null || f == null || f.isEmpty()) return null;
-        for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
-            try {
-                Field field = c.getDeclaredField(f);
-                field.setAccessible(true);
-                return field.get(o);
-            } catch (NoSuchFieldException ignore) {
-                // Keep walking: QQ wrappers sometimes inherit fields from a generated base class.
-            } catch (Throwable ignore) {
-                return null;
+        Class<?> type = o.getClass();
+        String key = type.getName() + '\0' + f;
+        Object cached = OPTIONAL_FIELDS.get(key);
+        if (cached == null) {
+            Field found = null;
+            for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    found = c.getDeclaredField(f);
+                    found.setAccessible(true);
+                    break;
+                } catch (NoSuchFieldException ignore) {
+                    // Keep walking: QQ wrappers sometimes inherit fields from a generated base class.
+                } catch (Throwable ignore) {
+                    break;
+                }
             }
+            cached = found == null ? MISSING : found;
+            if (OPTIONAL_FIELDS.size() < 8192) OPTIONAL_FIELDS.put(key, cached);
         }
-        return null;
+        if (cached == MISSING) return null;
+        try {
+            return ((Field) cached).get(o);
+        } catch (Throwable ignore) {
+            return null;
+        }
     }
     public long getLong(Object o, String f) {
         try {

@@ -93,6 +93,7 @@ public final class HubHttpTest {
         ByteArrayOutputStream live = new ByteArrayOutputStream();
         WsConn conn = HubDeliveryTest.connection(live);
         hub.onWsText(conn, new JSONObject().put("op", 3).put("body", new JSONObject().put("token", "s3cret")).toString());
+        conn.flush(2000);
         JSONObject ob = new JSONObject()
                 .put("post_type", "message").put("message_type", "group")
                 .put("group_id", 42L).put("group_name", "测试群")
@@ -102,6 +103,7 @@ public final class HubHttpTest {
                 .put("message", new JSONArray().put(new JSONObject().put("type", "text")
                         .put("data", new JSONObject().put("text", "你好"))));
         hub.events.emit(ob);
+        conn.flush(2000);
         List<JSONObject> packets = HubDeliveryTest.packets(live);
         check(packets.size() == 2, "READY then the event");
         JSONObject event = packets.get(1).getJSONObject("body");
@@ -124,6 +126,7 @@ public final class HubHttpTest {
                 .put("message", new JSONArray().put(new JSONObject().put("type", "image")
                         .put("data", new JSONObject().put("file", "abc123.image").put("url", "https://gchat.qpic.cn/x"))));
         hub.events.emit(media);
+        conn.flush(2000);
         String content = HubDeliveryTest.packets(live).get(2).getJSONObject("body").getJSONObject("message").getString("content");
         check(content.contains("src=\"internal:red/10001/_tmp/abc123.image\""), "received media is an internal: link: " + content);
         check(!content.contains("127.0.0.1") && !content.contains("/v1/assets/"), "no address baked into the link");

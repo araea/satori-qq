@@ -20,9 +20,11 @@ import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -932,8 +934,6 @@ public final class ExtraSvc {
 
     private static final String INLINE_KEYBOARD_CB =
             "com.tencent.qqnt.kernel.nativeinterface.IClickInlineKeyboardButtonCallback";
-    private static final String GROUP_ESSENCE_LATEST_CB =
-            "com.tencent.qqnt.kernel.nativeinterface.IGetGroupLatestEssenceListCallback";
     private static final String ESSENCE_CACHED_CB =
             "com.tencent.qqnt.kernel.nativeinterface.IQueryCachedEssenceCallback";
     private static final String JOIN_GROUP_CB =
@@ -1108,9 +1108,9 @@ public final class ExtraSvc {
                             .put("reason", reason == null ? "" : reason);
                 });
 
+        // 结果不在 onResult 里，走 IKernelGroupListener.onShutUpMemberListChanged。
         reg("group_shut_up_list", new String[]{"group_mute_list"}, false, "guild_id",
-                (s, p) -> s.call(s.svc("group"), OPERATE_CB, "getGroupShutUpMemberList",
-                        (svc2, cb) -> s.ref.call(svc2, "getGroupShutUpMemberList", groupOf(p), cb)));
+                (s, p) -> s.readShutUpList(groupOf(p)));
 
         // getJoinGroupLink(GroupLinkReq, IGetJoinGroupLinkCallback)
         // GroupLinkReq: groupCode(long) srcId(int) needShortUrl(boolean) additionalParam(String)
@@ -1170,14 +1170,15 @@ public final class ExtraSvc {
         // getGroupLatestEssenceList(GetGroupLatestEssenceListReq, IGetGroupLatestEssenceListCallback)
         // GetGroupLatestEssenceListReq: groupCode(long) sign(String) pageCookie(String)
         //   msgType(int) excludeMsgType(int) signTs(long) source(int)
+        // 内核 getGroupLatestEssenceList 在 9.3.95 回 code=2 "system error!"；精华页自己的
+        // 数据接口一直可用，按第一页返回同样的固定字段（source 标明来路）。
         reg("group_essence_latest", NONE, false, "guild_id, count?",
                 (s, p) -> {
-                    Object req = s.neu(NS + "GetGroupLatestEssenceListReq");
-                    s.put(req, "groupCode", groupOf(p));
-                    s.put(req, "msgType", p.optInt("msg_type", 0));
-                    s.put(req, "excludeMsgType", p.optInt("exclude_msg_type", 0));
-                    return s.call(s.svc("group"), GROUP_ESSENCE_LATEST_CB, "getGroupLatestEssenceList",
-                            (svc2, cb) -> s.ref.call(svc2, "getGroupLatestEssenceList", req, cb));
+                    long g = groupOf(p);
+                    if (g == 0) throw new IllegalArgumentException("missing guild_id");
+                    JSONObject out = QunWeb.essenceList(s.webTicket(p), g, 0, p.optInt("count", 20));
+                    out.put("source", "qun.qq.com");
+                    return out;
                 });
 
         // queryCachedEssenceMsg(EssenceKey, IQueryCachedEssenceCallback)
@@ -1289,14 +1290,13 @@ public final class ExtraSvc {
                 "guild_id, count?, pskey?",
                 (s, p) -> s.readGroupBulletins(groupOf(p), p.optInt("count", 10)));
 
+        // 同样只有 onResult ack，内容在 onGroupExtListUpdate。
         reg("group_ext_list", NONE, false, "force?",
-                (s, p) -> s.call(s.svc("group"), OPERATE_CB, "getGroupExtList",
-                        (svc2, cb) -> s.ref.call(svc2, "getGroupExtList",
-                                p.optBoolean("force", true), cb)));
+                (s, p) -> s.readGroupExtList(p.optBoolean("force", true)));
 
+        // 内容在 onGroupMemberLevelInfoChange(groupCode, GroupMemberLevelInfo)。
         reg("group_member_level", NONE, false, "guild_id",
-                (s, p) -> s.call(s.svc("group"), OPERATE_CB, "getGroupMemberLevelInfo",
-                        (svc2, cb) -> s.ref.call(svc2, "getGroupMemberLevelInfo", groupOf(p), cb)));
+                (s, p) -> s.readGroupMemberLevel(groupOf(p)));
 
         // getIdentityList(GetIdentityListReq, boolean, IGetIdentityListCallback)
         // GetIdentityListReq: groupCode(long) memberUin(long)
@@ -1543,17 +1543,13 @@ public final class ExtraSvc {
                 "text, auto_sig?, to_sign?, qzonetoken?",
                 (s, p) -> Qzone.publish(s.qq.selfUin(), s.pskey(p, "qzone.qq.com"), p));
 
-        // searchGroupFileByWord(ArrayList<Long> uins, ArrayList<Long> busIds, String word,
-        //     String folderId, int count, ISearchGroupFileCallback) —— 群文件按名搜索。
-        reg("group_file_search", NONE, false, "guild_id, word, count?",
-                (s, p) -> {
-                    ArrayList<Long> groups = new ArrayList<>();
-                    groups.add(groupOf(p));
-                    return s.call(s.svc("richmedia"), SEARCH_GROUP_FILE_CB, "searchGroupFileByWord",
-                            (svc2, cb) -> s.ref.call(svc2, "searchGroupFileByWord", groups,
-                                    new ArrayList<Long>(), p.optString("word", ""),
-                                    p.optString("folder_id", ""), p.optInt("count", 20), cb));
-                });
+        // 群文件按名搜索。真正的搜索接口是 searchGroupFile(keywords, SearchGroupFileParams,
+        // IOperateCallback)：它返回一个 reqId，结果从 IKernelMsgListener.onSearchGroupFileInfoUpdate
+        // 回来；onResult 只是 ack。过去用 searchGroupFileByWord 并等它自己的回调，空词时内核
+        // 根本不回调，调用方只能等满 15 秒。
+        reg("group_file_search", NONE, false, "guild_id, word, count?（≤100）",
+                (s, p) -> s.searchGroupFiles(groupOf(p), p.optString("word", ""),
+                        p.optInt("count", 20)));
 
         // getGroupFileInfo(groupCode, fileId, IGroupFileInfoCallback) —— 单个群文件的
         // 详情（含已下载的本地路径）。
@@ -1562,8 +1558,8 @@ public final class ExtraSvc {
                         (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", groupOf(p),
                                 p.optString("file_id", ""), cb)));
 
-        // 群文件列表：先走 OidbSvcTrpcTcp.0x6D8_1，回不来再走内核 getGroupFileList
-        // （结果从 onGroupFileInfoUpdate 按请求号取回）；翻页循环在 listGroupFiles 里。
+        // 群文件列表：内核 getGroupFileList，结果从 onGroupFileInfoUpdate 按请求号取回；
+        // 翻页循环在 listGroupFiles 里。
         reg("group_file_list", new String[]{"group_files"}, false,
                 "guild_id, folder_id?（根目录 /）, start_index?, limit?（≤200）",
                 (s, p) -> s.listGroupFiles(groupOf(p), p.optString("folder_id", ""),
@@ -1610,27 +1606,31 @@ public final class ExtraSvc {
                             wait.latch.countDown();
                         }
                     });
-                    boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
-                    String path = wait.path;
-                    long err = wait.errorCode;
-                    if (!arrived || err != 0 || path.isEmpty()) {
-                        // 完成通知没来（或没等满）：问一下本地路径，下载完的东西在那儿。
-                        Result info = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
-                                (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", g, fileId, cb));
-                        if (info.ok() && info.payload != null) {
-                            Object fi = s.ref.get(info.payload, "fileInfo");
-                            if (fi == null) fi = info.payload;
-                            String local = Ref.asStr(s.ref.get(fi, "localPath"));
-                            if (!local.isEmpty()) { path = local; err = 0; }
+                    try {
+                        boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
+                        String path = wait.path;
+                        long err = wait.errorCode;
+                        if (!arrived || err != 0 || path.isEmpty()) {
+                            // 完成通知没来（或没等满）：问一下本地路径，下载完的东西在那儿。
+                            Result info = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
+                                    (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", g, fileId, cb));
+                            if (info.ok() && info.payload != null) {
+                                Object fi = s.ref.get(info.payload, "fileInfo");
+                                if (fi == null) fi = info.payload;
+                                String local = Ref.asStr(s.ref.get(fi, "localPath"));
+                                if (!local.isEmpty()) { path = local; err = 0; }
+                            }
                         }
+                        JSONObject out = new JSONObject();
+                        out.put("ok", err == 0 && !path.isEmpty())
+                                .put("code", (int) err).put("msg", err == 0 ? "" : wait.errorMessage)
+                                .put("file_id", fileId).put("file_name", name[0])
+                                .put("file_size", meta[1]).put("path", path);
+                        if (!arrived) out.put("assumed", true);
+                        return out;
+                    } finally {
+                        s.qq.forgetTransWait(fileId);
                     }
-                    JSONObject out = new JSONObject();
-                    out.put("ok", err == 0 && !path.isEmpty())
-                            .put("code", (int) err).put("msg", err == 0 ? "" : wait.errorMessage)
-                            .put("file_id", fileId).put("file_name", name[0])
-                            .put("file_size", meta[1]).put("path", path);
-                    if (!arrived) out.put("assumed", true);
-                    return out;
                 });
 
         // onlyUploadFile(Contact, ArrayList<UploadGroupFileParams>) —— 上传群文件。
@@ -1660,16 +1660,20 @@ public final class ExtraSvc {
                             wait.latch.countDown();
                         }
                     });
-                    boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
-                    JSONObject out = new JSONObject();
-                    out.put("ok", arrived ? wait.errorCode == 0 : true)
-                            .put("code", (int) wait.errorCode)
-                            .put("msg", wait.errorMessage)
-                            .put("file_name", name).put("file_size", local.length())
-                            .put("local_path", local.getAbsolutePath());
-                    if (arrived && !wait.path.isEmpty()) out.put("path", wait.path);
-                    if (!arrived) out.put("assumed", true);
-                    return out;
+                    try {
+                        boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
+                        JSONObject out = new JSONObject();
+                        out.put("ok", arrived ? wait.errorCode == 0 : true)
+                                .put("code", (int) wait.errorCode)
+                                .put("msg", wait.errorMessage)
+                                .put("file_name", name).put("file_size", local.length())
+                                .put("local_path", local.getAbsolutePath());
+                        if (arrived && !wait.path.isEmpty()) out.put("path", wait.path);
+                        if (!arrived) out.put("assumed", true);
+                        return out;
+                    } finally {
+                        s.qq.forgetTransWait(name);
+                    }
                 });
 
         // getBuddyRemark(ArrayList<String> uids) —— 同步读，回 HashMap<String,String>
@@ -2491,6 +2495,248 @@ public final class ExtraSvc {
         return out.toString();
     }
 
+    // ------------------------------------------------------------ 只有监听器结果的群读
+
+    /**
+     * 发一个只有 ack 回调、结果走 IKernelGroupListener 的群动作。不等待 onResult：
+     * 这些入口的 onResult 在内核里并不保证触发，等它只会白白占住 HTTP 线程。
+     */
+    private void fire(Object svc, String cbClass, String label, Call call) {
+        if (svc == null) throw new IllegalStateException(label + ": service not ready");
+        try {
+            Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(cbClass)},
+                    (proxy, method, args) -> defOf(method.getReturnType()));
+            Runnable task = () -> {
+                try {
+                    call.run(svc, cb);
+                    L.i("ExtraSvc dispatched " + label);
+                } catch (Throwable t) {
+                    L.e("ExtraSvc " + label + " dispatch", t);
+                }
+            };
+            Looper main = Looper.getMainLooper();
+            if (main != null && Looper.myLooper() != main) new Handler(main).post(task);
+            else task.run();
+        } catch (Throwable t) {
+            L.e("ExtraSvc " + label + " fire", t);
+        }
+    }
+
+    private void fireVoid(Object svc, String label, Runnable call) {
+        if (svc == null) throw new IllegalStateException(label + ": service not ready");
+        Runnable task = () -> {
+            try {
+                call.run();
+                L.i("ExtraSvc dispatched " + label);
+            } catch (Throwable t) {
+                L.e("ExtraSvc " + label + " dispatch", t);
+            }
+        };
+        Looper main = Looper.getMainLooper();
+        if (main != null && Looper.myLooper() != main) new Handler(main).post(task);
+        else task.run();
+    }
+
+    private static JSONObject eventTimeout(String label) throws Exception {
+        return new JSONObject().put("ok", false).put("code", -1)
+                .put("msg", label + " timeout").put("timeout", true);
+    }
+
+    private Object readShutUpList(long group) throws Exception {
+        if (group == 0) throw new IllegalArgumentException("missing guild_id");
+        qq.clearGroupEvents("shutup", group);
+        // 名单为空时内核可能只回 ack、不推 onShutUpMemberListChanged；先等 ack，再给监听器
+        // 一小段时间。两者都没有才报超时，不再固定干等 15 秒（更不是 6 秒）。
+        Result ack = call(svc("group"), OPERATE_CB, "getGroupShutUpMemberList",
+                (svc2, cb) -> ref.call(svc2, "getGroupShutUpMemberList", group, cb), 800L);
+        Object payload = qq.takeGroupEvent("shutup", group, 1_000);
+        if (payload == null) {
+            // 没有禁言成员时 9.3.95 既不回 ack、也不推空列表。返回空并标 assumed，
+            // 比固定等 15 秒（或 6 秒）超时更接近事实；真的有人被禁言时事件会到。
+            if (ack.ok() || ack.timedOut) {
+                return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                        .put("data", new JSONArray()).put("empty", true).put("assumed", true);
+            }
+            return new JSONObject().put("ok", false).put("code", ack.code).put("msg", ack.msg);
+        }
+        return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                .put("data", Json.reflect(payload));
+    }
+
+    private Object readGroupMemberLevel(long group) throws Exception {
+        if (group == 0) throw new IllegalArgumentException("missing guild_id");
+        qq.clearGroupEvents("level", group);
+        fire(svc("group"), OPERATE_CB, "getGroupMemberLevelInfo",
+                (svc2, cb) -> ref.call(svc2, "getGroupMemberLevelInfo", group, cb));
+        Object payload = qq.takeGroupEvent("level", group, 6_000);
+        if (payload == null) return eventTimeout("getGroupMemberLevelInfo");
+        return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                .put("data", Json.reflect(payload));
+    }
+
+    private Object readGroupExtList(boolean force) throws Exception {
+        qq.clearGroupEvents("ext", 0);
+        fire(svc("group"), OPERATE_CB, "getGroupExtList",
+                (svc2, cb) -> ref.call(svc2, "getGroupExtList", force, cb));
+        Object payload = qq.takeGroupEvent("ext", 0, 6_000);
+        if (payload == null) return eventTimeout("getGroupExtList");
+        return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                .put("data", Json.reflect(payload));
+    }
+
+    // ------------------------------------------------------------ 群文件搜索
+
+    private static final String SEARCH_GROUP_FILE_PARAMS =
+            "com.tencent.qqnt.kernel.nativeinterface.SearchGroupFileParams";
+    private static final String SEARCH_GROUP_FILE_SORT =
+            "com.tencent.qqnt.kernel.nativeinterface.SearchGroupFileSortType";
+
+    private Object searchGroupFiles(long group, String word, int count) throws Exception {
+        if (group == 0) throw new IllegalArgumentException("missing guild_id");
+        word = word == null ? "" : word.trim();
+        if (word.isEmpty()) throw new IllegalArgumentException("word is required");
+        int want = Math.max(1, Math.min(count <= 0 ? 20 : count, 100));
+        Object mgr = svc("richmedia");
+        if (mgr == null) throw new IllegalStateException("richmedia service not ready");
+        Object sort = null;
+        try { sort = ref.getStatic(SEARCH_GROUP_FILE_SORT, "KCOMPREHENSIVE"); } catch (Throwable ignore) {}
+        Object params = ref.neu(SEARCH_GROUP_FILE_PARAMS);
+        ArrayList<Long> groups = new ArrayList<>();
+        groups.add(group);
+        ref.put(params, "groupIds", groups);
+        // 内核会核对 groupIds 与 groupNames 是否一一对应（9.3.95 原生日志：
+        // "searchGroupFile failed, group id does not match group name"）。只给 id 不给名字
+        // 会直接返回 0，调用方永远等不到结果。
+        ArrayList<String> names = new ArrayList<>();
+        String name = qq.groupName(group);
+        names.add(name == null || name.isEmpty() ? String.valueOf(group) : name);
+        ref.put(params, "groupNames", names);
+        ref.put(params, "count", want);
+        ref.put(params, "context", "");
+        if (sort != null) ref.put(params, "sortType", sort);
+        ArrayList<String> keywords = new ArrayList<>();
+        keywords.add(word);
+        Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(OPERATE_CB)},
+                (proxy, method, args) -> defOf(method.getReturnType()));
+        qq.clearSearchHits();
+        int req = syncInt(mgr, "searchGroupFile", keywords, params, cb);
+        // 有的版本 return 0（reqId 只放在监听器回包里），所以 req<=0 不等于失败：先等信箱，
+        // 等不到再退到 searchGroupFileByWord。
+        Object first = req > 0 ? qq.takeSearchHit(req, 3_000) : null;
+        if (first == null) first = qq.takeSearchHit(0, req > 0 ? 1_000 : 1_500);
+        if (first == null) return searchGroupFilesByWord(group, word, want, mgr);
+
+        JSONArray matched = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        int scanned = 0;
+        int total = 0;
+        int owner = 0;
+        boolean end = false;
+        String cookie = "";
+        Object current = first;
+        int pages = 0;
+        while (current != null && pages++ < 5) {
+            scanned += collectSearchMatches(current, word, matched, seen);
+            total = Math.max(total, Ref.asInt(ref.get(current, "totalMatchCount")));
+            owner = Math.max(owner, Ref.asInt(ref.get(current, "ownerMatchCount")));
+            end = Ref.asBool(ref.get(current, "isEnd"));
+            cookie = Ref.asStr(ref.get(current, "syncCookie"));
+            Object common = ref.get(current, "result");
+            int ret = common == null ? 0 : Ref.asInt(ref.get(common, "retCode"));
+            if (ret != 0) {
+                String msg = Ref.asStr(ref.get(common, "retMsg"));
+                return new JSONObject().put("ok", false).put("code", ret).put("msg", msg)
+                        .put("data", new JSONObject().put("item", matched).put("scanned", scanned));
+            }
+            if (end || matched.length() >= want || pages >= 5) break;
+            final int pageReq = Ref.asInt(ref.get(current, "reqId")) > 0
+                    ? Ref.asInt(ref.get(current, "reqId")) : req;
+            int scannedBefore = scanned;
+            // 内核会把上一页再推一遍；先清信箱，避免把重复页当成下一页。
+            qq.clearSearchHits();
+            fireVoid(mgr, "searchMoreGroupFile", () -> {
+                try { ref.call(mgr, "searchMoreGroupFile", pageReq); } catch (Throwable t) { L.e("searchMoreGroupFile", t); }
+            });
+            current = qq.takeSearchHit(pageReq, 3_000);
+            if (current == null && pageReq != 0) current = qq.takeSearchHit(0, 800);
+            if (current == null) break;
+            if (scanned == scannedBefore) {
+                // 没有新条目（重复页 / 服务器没更多）；别再把同样的页翻五次。
+                Object more = ref.get(current, "item");
+                int n = more instanceof Collection<?> c ? c.size() : 0;
+                if (n == 0) break;
+            }
+        }
+        // 内核本地搜索的 totalMatchCount 常是 0，而 item 里已经有命中项。客户端若先看
+        // total 再决定要不要读 item，会误判成「没有」；至少让它不小于实际返回的条数。
+        JSONObject data = new JSONObject().put("item", matched)
+                .put("isEnd", end).put("totalMatchCount", Math.max(total, matched.length()))
+                .put("ownerMatchCount", owner).put("syncCookie", cookie)
+                .put("scanned", scanned).put("word", word);
+        return new JSONObject().put("ok", true).put("code", 0).put("msg", "").put("data", data);
+    }
+
+    /** 把一页 SearchGroupFileResult 里真正命中关键词的条目并进 {@code out}，返回扫过的条数。 */
+    private int collectSearchMatches(Object result, String word, JSONArray out, Set<String> seen)
+            throws Exception {
+        Object list = ref.get(result, "item");
+        if (!(list instanceof Collection<?> items)) return 0;
+        String needle = word.toLowerCase(Locale.ROOT);
+        int scanned = 0;
+        for (Object item : items) {
+            if (item == null) continue;
+            scanned++;
+            String name = Ref.asStr(ref.get(item, "fileName"));
+            Object words = ref.get(item, "matchWords");
+            Object hits = ref.get(item, "fileNameHits");
+            boolean match = name.toLowerCase(Locale.ROOT).contains(needle)
+                    || (words instanceof Collection<?> w && !w.isEmpty())
+                    || (hits instanceof Collection<?> h && !h.isEmpty());
+            if (!match) continue;
+            String id = Ref.asStr(ref.get(item, "fileId"));
+            String key = id.isEmpty() ? name + "@" + Ref.asLong(ref.get(item, "fileModelId")) : id;
+            if (!seen.add(key)) continue;
+            out.put(Json.reflect(item));
+        }
+        return scanned;
+    }
+
+    /**
+     * 退路：searchGroupFileByWord 是本地/服务端的按词查询，结果同样从
+     * IKernelMsgListener.onSearchGroupFileInfoUpdate 回来。它的 ISearchGroupFileCallback 只回
+     * ack；空词时连 ack 都不回，所以上面已经先拒绝了空词。
+     */
+    private Object searchGroupFilesByWord(long group, String word, int want, Object mgr) throws Exception {
+        ArrayList<Long> groups = new ArrayList<>();
+        groups.add(group);
+        ArrayList<String> keywords = new ArrayList<>();
+        keywords.add(word);
+        // ISearchGroupFileCallback 的第三个参数就是 SearchGroupFileResult；这条入口的回调
+        // 会真的回结果（空词除外，上面已经拒绝）。过去用 IOperateCallback 接，签名对不上。
+        Result r = call(mgr, SEARCH_GROUP_FILE_CB, "searchGroupFileByWord",
+                (svc2, cb) -> ref.callTyped(svc2, "searchGroupFileByWord",
+                        new Class<?>[]{ArrayList.class, ArrayList.class, String.class, String.class,
+                                int.class, ref.cls(SEARCH_GROUP_FILE_CB)},
+                        groups, new ArrayList<Long>(), word, "", want, cb), 5_000L);
+        Object result = r.payload;
+        if (result == null) result = qq.takeSearchHit(0, 1_000);
+        if (result == null) {
+            if (r.timedOut) return eventTimeout("searchGroupFileByWord");
+            return new JSONObject().put("ok", false).put("code", r.code).put("msg", r.msg);
+        }
+        JSONArray matched = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        int scanned = collectSearchMatches(result, word, matched, seen);
+        return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                .put("data", new JSONObject().put("item", matched)
+                        .put("isEnd", Ref.asBool(ref.get(result, "isEnd")))
+                        .put("totalMatchCount", Math.max(Ref.asInt(ref.get(result, "totalMatchCount")),
+                                matched.length()))
+                        .put("ownerMatchCount", Ref.asInt(ref.get(result, "ownerMatchCount")))
+                        .put("syncCookie", Ref.asStr(ref.get(result, "syncCookie")))
+                        .put("scanned", scanned).put("word", word).put("source", "by_word"));
+    }
+
     // ------------------------------------------------------------ 群文件列表
 
     private static final String FILE_SORT_TYPE = "com.tencent.qqnt.kernel.nativeinterface.GroupFileSortType";
@@ -2498,10 +2744,10 @@ public final class ExtraSvc {
     /**
      * 群文件列表：一个文件夹里的文件与子文件夹，按上传时间从新到旧。
      *
-     * <p>两条路：先发 {@code OidbSvcTrpcTcp.0x6D8_1}（QQ 群文件页自己的那条请求，一问一答、
-     * 不靠监听器），回不来或解不开再走内核 {@code getGroupFileList}。两条路的条目都规整成
-     * 内核 {@code GroupFileInfo} / {@code GroupFolderInfo} 的字段名，外加 {@code type}，
-     * 调用方不必分辨来路。根目录的 folder_id 是 {@code /}。
+     * <p>只走内核 {@code getGroupFileList}（结果从 {@code onGroupFileInfoUpdate} 按请求号
+     * 取回）。0.51–0.56 先发 raw OIDB {@code OidbSvcTrpcTcp.0x6D8_1}，但 QQ 用的是旧式
+     * {@code OidbSvc.0x6d8_1} + {@code oidb_0x6d8.ReqBody}；发出去的请求一直只回一个空 body，
+     * 每条列表都白等一次，还在会话里多留一条 raw SSO。这条死路已经删掉。
      */
     private Object listGroupFiles(long group, String folderId, int startIndex, int limit)
             throws Exception {
@@ -2509,76 +2755,7 @@ public final class ExtraSvc {
         String folder = folderId == null || folderId.isEmpty() ? "/" : folderId;
         int want = Math.max(1, Math.min(limit <= 0 ? 50 : limit, 200));
         int start = Math.max(0, startIndex);
-        StringBuilder why = new StringBuilder();
-        JSONObject viaOidb = null;
-        try {
-            viaOidb = listGroupFilesOidb(group, folder, start, want);
-            // 解出零条也可能是字段对不上：再问一次内核，内核也说没有才算真没有。
-            if (viaOidb.getJSONArray("items").length() > 0) return viaOidb;
-        } catch (Throwable t) {
-            why.append("oidb: ").append(t.getMessage() == null ? t.toString() : t.getMessage()).append("; ");
-        }
-        try {
-            JSONObject viaKernel = listGroupFilesKernel(group, folder, start, want);
-            if (why.length() > 0) viaKernel.put("oidb_error", why.toString().replaceAll("; $", ""));
-            return viaKernel;
-        } catch (Throwable t) {
-            if (viaOidb != null) return viaOidb;
-            why.append("kernel: ").append(t.getMessage() == null ? t.toString() : t.getMessage());
-            throw new IllegalStateException("group file list failed: " + why);
-        }
-    }
-
-    /**
-     * 0x6D8_1 的请求与回包（字段号与社区协议实现一致）：
-     * 请求 {1: {1 群号, 2 appid=7, 3 文件夹, 5 条数, 9 排序=1, 13 起点, 17 =2, 18 =0}}；
-     * 回包 {1: {1 retCode, 2 retMsg, 3 wording, 4 isEnd, 5 条目[]}}，条目 {1 类型（1 文件 2 文件夹）,
-     * 2 文件夹, 3 文件}。
-     */
-    private JSONObject listGroupFilesOidb(long group, String folder, int start, int want) throws Exception {
-        JSONArray rows = new JSONArray();
-        int index = start;
-        boolean end = false;
-        int pages = 0;
-        while (!end && rows.length() < want && pages++ < 10) {
-            int count = Math.min(50, Math.max(10, want - rows.length()));
-            byte[] list = Pb.w().varint(1, group).varint(2, 7).string(3, folder).varint(5, count)
-                    .varint(9, 1).varint(13, index).varint(17, 2).varint(18, 0).toByteArray();
-            PacketSvc.Result r = qq.packets().sendOidb(0x6D8, 1, Pb.w().message(1, list).toByteArray(), false);
-            if (!r.ok()) throw new IllegalStateException("0x6D8_1 " + r.describe());
-            Pb.Reader reply = new Pb.Reader(r.body).msg(1);
-            if (reply == null) throw new IllegalStateException("0x6D8_1 empty reply");
-            if (reply.num(1) != 0) {
-                throw new IllegalStateException("0x6D8_1 ret=" + reply.num(1) + " " + reply.str(2));
-            }
-            List<Object> items = reply.all(5);
-            int got = 0;
-            for (Object raw : items == null ? List.of() : items) {
-                Pb.Reader item = new Pb.Reader((byte[]) raw);
-                Pb.Reader file = item.msg(3);
-                Pb.Reader dir = item.msg(2);
-                if (file != null) {
-                    rows.put(new JSONObject().put("type", "file")
-                            .put("fileId", nz(file.str(1))).put("fileName", nz(file.str(2)))
-                            .put("fileSize", file.num(3)).put("busId", file.num(4))
-                            .put("uploadTime", file.num(6)).put("deadTime", file.num(7))
-                            .put("modifyTime", file.num(8)).put("downloadTimes", file.num(9))
-                            .put("uploaderName", nz(file.str(14))).put("uploaderUin", file.num(15))
-                            .put("parentFolderId", nz(file.str(16))));
-                } else if (dir != null) {
-                    rows.put(new JSONObject().put("type", "folder")
-                            .put("folderId", nz(dir.str(1))).put("parentFolderId", nz(dir.str(2)))
-                            .put("folderName", nz(dir.str(3))).put("createTime", dir.num(4))
-                            .put("modifyTime", dir.num(5)).put("createUin", dir.num(6))
-                            .put("creatorName", nz(dir.str(7))).put("totalFileCount", dir.num(8)));
-                }
-                got++;
-            }
-            index += got;
-            end = reply.num(4) != 0 || got == 0;
-        }
-        return new JSONObject().put("group", group).put("folder_id", folder).put("all_file_count", -1)
-                .put("is_end", end).put("next_index", index).put("items", rows).put("source", "oidb");
+        return listGroupFilesKernel(group, folder, start, want);
     }
 
     /**
@@ -2597,10 +2774,6 @@ public final class ExtraSvc {
             f.remove("uploadedSize");
         }
         return f;
-    }
-
-    private static String nz(String text) {
-        return text == null ? "" : text;
     }
 
     /**
@@ -2724,6 +2897,24 @@ public final class ExtraSvc {
     }
 
     /** 同步返回的内核方法（回调在别处的那些）：投到主线程调，等返回值。 */
+    /**
+     * 无返回值的内核方法：投到主线程发起后立即返回。用于 searchGroupFileByWord 这种
+     * 结果从监听器回来的入口；参数类型由调用方显式给出，避免 int 被装箱成 Integer。
+     */
+    private void syncVoid(Object svc, String method, Class<?>[] types, Object... args) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        onMain(() -> {
+            try {
+                ref.callTyped(svc, method, types, args);
+            } catch (Throwable t) {
+                L.e("ExtraSvc " + method, t);
+            } finally {
+                done.countDown();
+            }
+        });
+        done.await(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    }
+
     private int syncInt(Object svc, String method, Object... args) throws Exception {
         AtomicInteger out = new AtomicInteger(-1);
         CountDownLatch done = new CountDownLatch(1);

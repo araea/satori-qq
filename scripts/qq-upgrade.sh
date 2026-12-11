@@ -11,6 +11,9 @@
 set -euo pipefail
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ARCHIVE=${QQ_APK_ARCHIVE:-$HOME/archive/qq-apk}
+if [ ! -d "$ARCHIVE" ] && [ -d "$HOME/dev/legacy/archive/qq-apk" ]; then
+  ARCHIVE=$HOME/dev/legacy/archive/qq-apk
+fi
 PORT=3001
 KEEP=2
 while [ $# -gt 0 ]; do

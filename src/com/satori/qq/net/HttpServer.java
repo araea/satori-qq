@@ -2,6 +2,7 @@ package com.satori.qq.net;
 
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
@@ -12,6 +13,7 @@ import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
 import java.security.MessageDigest;
 import java.util.Base64;
@@ -148,6 +150,8 @@ public final class HttpServer {
     private static final String GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     /** 一个请求体的字节上限。整份读进内存，所以设防；对客户端的口径见 {@link #MAX_UPLOAD_BYTES}。 */
     public static final int MAX_BODY_BYTES = 64 * 1024 * 1024;
+    /** keep-alive 连接空闲多久后关闭。本地客户端通常几秒内就有下一请求。 */
+    private static final int KEEPALIVE_TIMEOUT_MS = 30_000;
     /** {@code upload.create} 里单个文件能有多大：请求体上限扣掉 multipart 的封装余量。 */
     public static final long MAX_UPLOAD_BYTES = MAX_BODY_BYTES - 1024 * 1024;
     private final Cfg cfg;
@@ -216,103 +220,135 @@ public final class HttpServer {
         }
     }
 
+    /**
+     * 一个连接上的请求循环。HTTP/1.1 默认复用 TCP：同一客户端连续调用方法不必反复三次握手、
+     * 反复起线程；请求带 {@code Connection: close}、HTTP/1.0 未要求 keep-alive、或读请求体失败
+     * 时才关闭。WebSocket 升级后由 {@link #readFrames} 接管同一条连接。
+     */
     private void handleClient(Socket s) {
         WsConn conn = null;
         try {
             s.setTcpNoDelay(true);
-            InputStream in = s.getInputStream();
+            s.setSoTimeout(KEEPALIVE_TIMEOUT_MS);
+            InputStream in = new BufferedInputStream(s.getInputStream(), 16 * 1024);
             OutputStream out = s.getOutputStream();
-            String raw = readHttpHeaders(in);
-            if (raw == null) { s.close(); return; }
-            String[] lines = raw.split("\r\n");
-            String reqLine = lines.length > 0 ? lines[0] : "";
-            String[] parts = reqLine.split(" ");
-            String method = parts.length > 0 ? parts[0] : "GET";
-            // HEAD 就是不带正文的 GET：照 GET 路由处理，响应只写头（Content-Length 仍是正文的长度）。
-            final boolean headOnly = "HEAD".equals(method);
-            if (headOnly) method = "GET";
-            String target = parts.length > 1 ? parts[1] : "/";
-            Map<String, String> headers = new LinkedHashMap<>();
-            for (int i = 1; i < lines.length; i++) {
-                int c = lines[i].indexOf(':');
-                if (c < 0) continue;
-                headers.put(lines[i].substring(0, c).trim().toLowerCase(Locale.ROOT),
-                        lines[i].substring(c + 1).trim());
-            }
-            String path = target;
-            String query = "";
-            int q = target.indexOf('?');
-            if (q >= 0) {
-                path = target.substring(0, q);
-                query = target.substring(q + 1);
-            }
-            if (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            while (!stopped) {
+                String raw;
+                try {
+                    raw = readHttpHeaders(in);
+                } catch (SocketTimeoutException idle) {
+                    break;
+                }
+                if (raw == null) break;
+                String[] lines = raw.split("\r\n");
+                String reqLine = lines.length > 0 ? lines[0] : "";
+                String[] parts = reqLine.split(" ");
+                String method = parts.length > 0 ? parts[0] : "GET";
+                // HEAD 就是不带正文的 GET：照 GET 路由处理，响应只写头（Content-Length 仍是正文的长度）。
+                final boolean headOnly = "HEAD".equals(method);
+                if (headOnly) method = "GET";
+                String target = parts.length > 1 ? parts[1] : "/";
+                String httpVersion = parts.length > 2 ? parts[2] : "HTTP/1.1";
+                Map<String, String> headers = new LinkedHashMap<>();
+                for (int i = 1; i < lines.length; i++) {
+                    int c = lines[i].indexOf(':');
+                    if (c < 0) continue;
+                    headers.put(lines[i].substring(0, c).trim().toLowerCase(Locale.ROOT),
+                            lines[i].substring(c + 1).trim());
+                }
+                String path = target;
+                String query = "";
+                int q = target.indexOf('?');
+                if (q >= 0) {
+                    path = target.substring(0, q);
+                    query = target.substring(q + 1);
+                }
+                if (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
 
-            String upgrade = headers.get("upgrade");
-            boolean ws = upgrade != null && upgrade.equalsIgnoreCase("websocket");
-            if (ws) {
-                if (!"/v1/events".equals(path)) {
-                    writeResult(out, HttpResult.error(404, "not found"), false);
+                String upgrade = headers.get("upgrade");
+                boolean ws = upgrade != null && upgrade.equalsIgnoreCase("websocket");
+                if (ws) {
+                    if (!"/v1/events".equals(path)) {
+                        writeResult(out, HttpResult.error(404, "not found"), false, false);
+                        s.close();
+                        return;
+                    }
+                    String key = headers.get("sec-websocket-key");
+                    if (key == null) {
+                        writeResult(out, HttpResult.error(400, "bad request"), false, false);
+                        s.close();
+                        return;
+                    }
+                    String accept = Base64.getEncoder().encodeToString(
+                            MessageDigest.getInstance("SHA-1").digest((key + GUID).getBytes("UTF-8")));
+                    String resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                            + "Upgrade: websocket\r\n"
+                            + "Connection: Upgrade\r\n"
+                            + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                    out.write(resp.getBytes("UTF-8"));
+                    out.flush();
+                    conn = new WsConn(s, out);
+                    conns.add(conn);
+                    L.i("Satori events connected: " + s.getRemoteSocketAddress() + " (total " + conns.size() + ")");
+                    try { handler.onWsOpen(conn); } catch (Throwable t) { L.e("onWsOpen", t); }
+                    readFrames(in, conn);
+                    return;
+                }
+
+                String connection = headers.getOrDefault("connection", "").toLowerCase(Locale.ROOT);
+                boolean keepAlive = !"close".equals(connection.trim())
+                        && (httpVersion.equalsIgnoreCase("HTTP/1.1") || connection.contains("keep-alive"));
+                if (headers.getOrDefault("transfer-encoding", "").toLowerCase(Locale.ROOT).contains("chunked")) {
+                    // 本模块的客户端（Koishi / fetch / curl / multipart）都带 Content-Length。
+                    // 不实现 chunked 时明确拒绝，比把 chunk 头当成正文、再挂住连接要好。
+                    writeResult(out, HttpResult.error(400, "chunked request bodies are not supported"),
+                            false, false);
                     s.close();
                     return;
                 }
-                String key = headers.get("sec-websocket-key");
-                if (key == null) {
-                    writeResult(out, HttpResult.error(400, "bad request"), false);
-                    s.close();
+                long contentLength = 0;
+                try { contentLength = Long.parseLong(headers.getOrDefault("content-length", "0").trim()); }
+                catch (Exception ignore) {}
+                if (contentLength < 0) contentLength = 0;
+                if (contentLength > MAX_BODY_BYTES) {
+                    // 先应答再把没读的丢掉：客户端还在发请求体时就关连接，对方会收到 RST 而读不到这条 413。
+                    writeResult(out, HttpResult.error(413, "payload_too_large",
+                            "request body exceeds " + (MAX_BODY_BYTES >> 20) + " MiB; a single upload.create file may be at most "
+                                    + MAX_UPLOAD_BYTES + " bytes", null), false, false);
+                    lingerAndDrain(s, in, contentLength);
                     return;
                 }
-                String accept = Base64.getEncoder().encodeToString(
-                        MessageDigest.getInstance("SHA-1").digest((key + GUID).getBytes("UTF-8")));
-                String resp = "HTTP/1.1 101 Switching Protocols\r\n"
-                        + "Upgrade: websocket\r\n"
-                        + "Connection: Upgrade\r\n"
-                        + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-                out.write(resp.getBytes("UTF-8"));
-                out.flush();
-                conn = new WsConn(s, out);
-                conns.add(conn);
-                L.i("Satori events connected: " + s.getRemoteSocketAddress() + " (total " + conns.size() + ")");
-                try { handler.onWsOpen(conn); } catch (Throwable t) { L.e("onWsOpen", t); }
-                readFrames(in, conn);
-                return;
+                if (contentLength > 0 && "100-continue".equalsIgnoreCase(headers.getOrDefault("expect", "").trim())) {
+                    out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes("UTF-8"));
+                    out.flush();
+                }
+                LimitedInput stream = null;
+                HttpReq req;
+                if (handler.streams(method, path)) {
+                    stream = new LimitedInput(in, contentLength);
+                    req = new HttpReq(method, path, query, headers, new byte[0], stream, contentLength);
+                } else {
+                    byte[] body = readFully(in, (int) contentLength);
+                    req = new HttpReq(method, path, query, headers, body);
+                }
+                HttpResult result;
+                try {
+                    result = handler.onHttp(req);
+                } catch (Throwable t) {
+                    L.e("http handler " + method + " " + path, t);
+                    result = HttpResult.error(500, String.valueOf(t));
+                }
+                if (result == null) result = HttpResult.error(404, "not found");
+                if (stream != null && stream.remaining() > 0) {
+                    // 路由没读完请求体：keep-alive 下必须把它读干净，否则下一个请求会从正文中间开始。
+                    if (!drain(in, stream.remaining())) keepAlive = false;
+                }
+                writeResult(out, result, headOnly, keepAlive);
+                if (!keepAlive) break;
+                s.setSoTimeout(KEEPALIVE_TIMEOUT_MS);
             }
-
-            long contentLength = 0;
-            try { contentLength = Long.parseLong(headers.getOrDefault("content-length", "0").trim()); }
-            catch (Exception ignore) {}
-            if (contentLength < 0) contentLength = 0;
-            if (contentLength > MAX_BODY_BYTES) {
-                // 先应答再把没读的丢掉：客户端还在发请求体时就关连接，对方会收到 RST 而读不到这条 413。
-                writeResult(out, HttpResult.error(413, "payload_too_large",
-                        "request body exceeds " + (MAX_BODY_BYTES >> 20) + " MiB; a single upload.create file may be at most "
-                                + MAX_UPLOAD_BYTES + " bytes", null), false);
-                lingerAndDrain(s, in, contentLength);
-                return;
-            }
-            if (contentLength > 0 && "100-continue".equalsIgnoreCase(headers.getOrDefault("expect", "").trim())) {
-                out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes("UTF-8"));
-                out.flush();
-            }
-            LimitedInput stream = null;
-            HttpReq req;
-            if (handler.streams(method, path)) {
-                stream = new LimitedInput(in, contentLength);
-                req = new HttpReq(method, path, query, headers, new byte[0], stream, contentLength);
-            } else {
-                byte[] body = readFully(in, (int) contentLength);
-                req = new HttpReq(method, path, query, headers, body);
-            }
-            HttpResult result;
-            try {
-                result = handler.onHttp(req);
-            } catch (Throwable t) {
-                L.e("http handler " + method + " " + path, t);
-                result = HttpResult.error(500, String.valueOf(t));
-            }
-            if (result == null) result = HttpResult.error(404, "not found");
-            writeResult(out, result, headOnly);
-            if (stream != null && stream.remaining() > 0) lingerAndDrain(s, in, stream.remaining());
+        } catch (SocketTimeoutException ignored) {
+            // 空闲连接到期
         } catch (IOException e) {
             // connection reset, client went away mid-request
         } catch (Throwable e) {
@@ -346,14 +382,15 @@ public final class HttpServer {
         return given != null && given.equals(cfg.token);
     }
 
-    private static void writeResult(OutputStream out, HttpResult r, boolean headOnly) throws Exception {
+    private static void writeResult(OutputStream out, HttpResult r, boolean headOnly, boolean keepAlive)
+            throws Exception {
         if (r.file != null) {
-            writeHttp(out, r.status, r.contentType, null, r.fileLength, r.extraHeaders, true);
+            writeHttp(out, r.status, r.contentType, null, r.fileLength, r.extraHeaders, true, keepAlive);
             if (!headOnly) copyRange(out, r.file, r.fileOffset, r.fileLength);
             out.flush();
             return;
         }
-        writeHttp(out, r.status, r.contentType, r.body, r.body.length, r.extraHeaders, headOnly);
+        writeHttp(out, r.status, r.contentType, r.body, r.body.length, r.extraHeaders, headOnly, keepAlive);
     }
 
     /** 文件里 [offset, offset+length) 按 64 KiB 一块写出。文件在写的途中变短就提前断开，对方看到长度不符。 */
@@ -368,6 +405,26 @@ public final class HttpServer {
                 out.write(buf, 0, n);
                 left -= n;
             }
+        }
+    }
+
+    /**
+     * keep-alive 下把路由没读的请求体读掉。超过 {@code 8 MiB} 或 {@code 10s} 还没读完就放弃，
+     * 让调用方关连接，避免一条坏请求把线程和连接一直占着。
+     */
+    private static boolean drain(InputStream in, long remaining) {
+        try {
+            long deadline = System.currentTimeMillis() + 10_000L;
+            long budget = Math.min(remaining, 8L * 1024 * 1024);
+            byte[] sink = new byte[64 * 1024];
+            while (budget > 0 && System.currentTimeMillis() < deadline) {
+                int n = in.read(sink, 0, (int) Math.min(sink.length, budget));
+                if (n < 0) return false;
+                budget -= n;
+            }
+            return remaining <= 8L * 1024 * 1024 && budget <= 0;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -412,7 +469,7 @@ public final class HttpServer {
     }
 
     private static void writeHttp(OutputStream out, int status, String type, byte[] body, long length,
-                                  Map<String, String> extra, boolean headOnly) throws Exception {
+                                  Map<String, String> extra, boolean headOnly, boolean keepAlive) throws Exception {
         String reason;
         switch (status) {
             case 200: reason = "OK"; break;
@@ -432,7 +489,7 @@ public final class HttpServer {
         }
         StringBuilder sb = new StringBuilder();
         sb.append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n");
-        sb.append("Connection: close\r\n");
+        sb.append(keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
         if (type != null) sb.append("Content-Type: ").append(type).append("\r\n");
         sb.append("Content-Length: ").append(length).append("\r\n");
         if (extra != null) {

@@ -48,6 +48,11 @@ public final class StatusNotice {
      * 靠“条目还在不在”把它补回来。下限只是防止系统反复吞掉时把 notify 打成死循环。
      */
     private static final long REPOST_MIN_GAP_MS = 3000L;
+    /**
+     * 内容没变时多久查一次「常驻条目还在不在」。getActiveNotifications() 是一次 binder 调用，
+     * 每秒一次等于每天八万多次；QQ 清通知是前台切换时的事，5 秒的发现延迟足够。
+     */
+    private static final long ALIVE_CHECK_MS = 5000L;
 
     private final Context ctx;
     private final NotificationManager nm;
@@ -56,6 +61,7 @@ public final class StatusNotice {
     private volatile String lastKey = "";
     private long lastAttemptAt = -REPOST_MIN_GAP_MS;
     private volatile long repostCount;
+    private long lastAliveCheckMs;
     // Optional user-toggled wake lock, surfaced as a notification action button (Termux-style).
     private volatile WakeLockCtl wake;
     // Tap target, resolved once (see openAppIntent); openAppTried keeps a failed lookup from
@@ -270,11 +276,19 @@ public final class StatusNotice {
         try { enabled = nm.areNotificationsEnabled(); } catch (Throwable t) { enabled = true; }
         boolean changed = !v.key.equals(lastKey);
         long now = SystemClock.elapsedRealtime();
-        boolean alive = changed || !enabled || stillPosted();
+        boolean alive;
+        if (changed) {
+            alive = true;
+        } else {
+            if (now - lastAliveCheckMs < ALIVE_CHECK_MS) return;
+            lastAliveCheckMs = now;
+            alive = !enabled || stillPosted();
+        }
         if (!shouldPost(changed, enabled, !lastKey.isEmpty(),
                 alive, now - lastAttemptAt, REPOST_MIN_GAP_MS)) return;
 
         lastAttemptAt = now;
+        lastAliveCheckMs = now;
         if (!ensureChannel()) return;
         try {
             nm.notify(NOTIFY_ID, notif(v));
@@ -312,6 +326,7 @@ public final class StatusNotice {
     public synchronized void cancel() {
         lastKey = "";
         lastAttemptAt = -REPOST_MIN_GAP_MS;
+        lastAliveCheckMs = 0;
         if (nm == null) return;
         try {
             nm.cancel(NOTIFY_ID);

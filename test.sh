@@ -9,7 +9,14 @@
 set -e
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 R=${SATORI_QQ_ROOT:-$SCRIPT_DIR}
-ANDROID_JAR=/data/data/com.termux/files/home/android/platform/android-35/android.jar
+if [ -z "${ANDROID_JAR:-}" ]; then
+  for c in "$HOME/dev/android/platform/android-35/android.jar" \
+           "$HOME/android/platform/android-35/android.jar" \
+           "${ANDROID_HOME:-}/platforms/android-35/android.jar" \
+           "/data/data/com.termux/files/home/dev/android/platform/android-35/android.jar"; do
+    [ -f "$c" ] && { ANDROID_JAR=$c; break; }
+  done
+fi
 JSON_JAR=$R/libs/json.jar
 OUT=${SATORI_QQ_OUT:-$R/build}
 CLASSES=$OUT/test-classes

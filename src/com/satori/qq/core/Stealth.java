@@ -5,8 +5,10 @@ import com.satori.qq.xp.Xp;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -196,7 +198,7 @@ final class Stealth {
             for (int i = 0; i <= raw.length; ++i) {
                 if (i != raw.length && raw[i] != 0) continue;
                 if (i > start) {
-                    String entry = new String(raw, start, i - start, java.nio.charset.StandardCharsets.UTF_8);
+                    String entry = new String(raw, start, i - start, StandardCharsets.UTF_8);
                     ++count;
                     if (containsToken(entry)) {
                         int eq = entry.indexOf('=');
@@ -295,7 +297,7 @@ final class Stealth {
 
     private static String readText(String path, int max) {
         byte[] bytes = readBytes(path, max);
-        return bytes == null ? "" : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
     }
 
     private static byte[] readBytes(String path, int max) {
@@ -314,7 +316,7 @@ final class Stealth {
 
     private static boolean containsToken(String text) {
         if (text == null || text.isEmpty()) return false;
-        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        String lower = text.toLowerCase(Locale.ROOT);
         for (String token : TOKENS) {
             if (lower.contains(token)) return true;
         }

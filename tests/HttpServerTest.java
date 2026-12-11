@@ -105,12 +105,28 @@ public final class HttpServerTest {
         String cont = raw(port, "POST /hello HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n{}");
         check(cont.startsWith("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 "), "100 Continue first: " + cont);
 
+        // 同一 TCP 连接上连续两个请求：HTTP/1.1 默认 keep-alive，服务器不能在第一响应后关连接。
+        try (Socket s = new Socket("127.0.0.1", port)) {
+            s.setSoTimeout(5000);
+            OutputStream out = s.getOutputStream();
+            InputStream in = s.getInputStream();
+            for (int i = 0; i < 2; i++) {
+                out.write("GET /hello HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                String response = readOne(in);
+                check(response.startsWith("HTTP/1.1 200 OK"), "keep-alive response " + i + ": " + response);
+                check(response.contains("Connection: keep-alive"), "keep-alive header " + i);
+            }
+        }
+
         System.out.println("HttpServerTest OK");
         System.exit(0);
     }
 
     /** One request, read until the server closes the connection. */
     private static String raw(int port, String request) throws Exception {
+        // 这些断言靠「连接被关」判断响应结束；主动要求 close，免得等 keep-alive 空闲超时。
+        request = request.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
         try (Socket s = new Socket("127.0.0.1", port)) {
             s.setSoTimeout(5000);
             s.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));
@@ -126,8 +142,38 @@ public final class HttpServerTest {
         }
     }
 
+    /** Read one response with a Content-Length (the keep-alive case). */
+    private static String readOne(InputStream in) throws Exception {
+        ByteArrayOutputStream head = new ByteArrayOutputStream();
+        int state = 0;
+        while (state < 4) {
+            int b = in.read();
+            if (b < 0) throw new IllegalStateException("connection closed before response head");
+            head.write(b);
+            if (b == '\n' && state % 2 == 1) state++;
+            else if (b == '\r' && state % 2 == 0) state++;
+            else state = 0;
+        }
+        String text = head.toString("ISO-8859-1");
+        int length = 0;
+        for (String line : text.split("\r\n")) {
+            if (line.toLowerCase().startsWith("content-length:")) {
+                length = Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
+            }
+        }
+        byte[] body = new byte[length];
+        int off = 0;
+        while (off < length) {
+            int n = in.read(body, off, length - off);
+            if (n < 0) throw new IllegalStateException("connection closed inside body");
+            off += n;
+        }
+        return text + new String(body, StandardCharsets.UTF_8);
+    }
+
     /** Send the headers, then {@code bodyBytes} of body while the server may already be answering. */
     private static String rawWithBody(int port, String head, int bodyBytes) throws Exception {
+        head = head.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
         try (Socket s = new Socket("127.0.0.1", port)) {
             s.setSoTimeout(10000);
             OutputStream out = s.getOutputStream();

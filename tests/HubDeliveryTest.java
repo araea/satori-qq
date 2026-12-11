@@ -40,6 +40,7 @@ public final class HubDeliveryTest {
         ByteArrayOutputStream live = new ByteArrayOutputStream();
         WsConn conn = connection(live);
         hub.onWsText(conn, "{\"op\":3}");
+        conn.flush(2000);
         List<JSONObject> initial = packets(live);
         check(initial.size() == 1 && initial.get(0).getInt("op") == 4, "READY first");
         check(!initial.get(0).getJSONObject("body").getJSONObject("satori_qq").getString("session_id").isEmpty(), "session identity");
@@ -52,6 +53,7 @@ public final class HubDeliveryTest {
         }));
         for (Future<?> f : work) f.get();
         pool.shutdown();
+        conn.flush(2000);
         List<JSONObject> all = packets(live);
         check(all.size() == 201, "all events delivered once");
         long sn = 0;
@@ -63,6 +65,7 @@ public final class HubDeliveryTest {
         ByteArrayOutputStream replay = new ByteArrayOutputStream();
         WsConn resumed = connection(replay);
         hub.onWsText(resumed, new JSONObject().put("op",3).put("body",new JSONObject().put("sn",cursor)).toString());
+        resumed.flush(2000);
         List<JSONObject> history = packets(replay);
         check(history.size() == 101 && history.get(0).getInt("op") == 4, "READY then exact missing history");
         for (int i=1; i<history.size(); i++) check(history.get(i).getJSONObject("body").getLong("sn") == all.get(i+100).getJSONObject("body").getLong("sn"), "original replay sequence");
@@ -74,14 +77,17 @@ public final class HubDeliveryTest {
         JSONObject pending = Notices.friendRequest(10001, 10, 20002, "hi", "123");
         hub.events.sendPending(resumed, pending);
         hub.events.emitSatori(new JSONObject().put("sn", 0).put("type", "internal"));
+        resumed.flush(2000);
         List<JSONObject> afterPending = packets(replay);
         check(afterPending.size() == 103, "pending request and broadcast delivered");
         check(afterPending.get(102).getJSONObject("body").getLong("sn") >
                 afterPending.get(101).getJSONObject("body").getLong("sn"), "pending request precedes broadcast");
         hub.events.loginUpdated();
         ByteArrayOutputStream noLoginReplay = new ByteArrayOutputStream();
-        hub.onWsText(connection(noLoginReplay), new JSONObject().put("op",3).put("body",new JSONObject().put("sn",
+        WsConn noLogin = connection(noLoginReplay);
+        hub.onWsText(noLogin, new JSONObject().put("op",3).put("body",new JSONObject().put("sn",
                 afterPending.get(102).getJSONObject("body").getLong("sn"))).toString());
+        noLogin.flush(2000);
         check(packets(noLoginReplay).size() == 1, "login events never replay");
         try {
             hub.dispatcher.call("reaction.clear", new JSONObject());

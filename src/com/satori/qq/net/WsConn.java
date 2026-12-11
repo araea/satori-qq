@@ -3,19 +3,51 @@ package com.satori.qq.net;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.ArrayDeque;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
-/** One WebSocket connection; server->client frames are unmasked. */
+/**
+ * One WebSocket connection; server->client frames are unmasked.
+ *
+ * <p>写帧不在事件线程上做。QQ 内核回调、Monitor 心跳都可能同时给同一条连接发帧；在回调线程里
+ * 直接 {@code write()+flush()} 时，一个不读数据的本机客户端就能把全局事件锁和 QQ 的 kernel
+ * 回调线程一起堵住。这里给每条连接一条有界发送队列和一个写线程：入队是内存操作，网络慢只影响
+ * 它自己；队列超过上限说明对方已经不读了，直接断开，绝不无限攒内存。
+ */
 public final class WsConn {
+    private static final int MAX_QUEUED_FRAMES = 512;
+    private static final AtomicInteger WRITERS = new AtomicInteger();
+
+    private static final class Frame {
+        final int opcode;
+        final byte[] payload;
+        Frame(int opcode, byte[] payload) { this.opcode = opcode; this.payload = payload; }
+    }
+
     private final Socket socket;
     private final OutputStream out;
-    private final Object writeLock = new Object();
+    /** 可超时获取：对端不读时写线程可能卡在 write()，关闭路径不能被它拖住。 */
+    private final ReentrantLock writeLock = new ReentrantLock();
+    private final ArrayDeque<Frame> outbox = new ArrayDeque<>();
     private volatile boolean closed;
+    private volatile boolean closing;
     // Liveness for the server-side heartbeat: any inbound frame (data or pong) proves the peer is
     // still there, so the reaper can drop half-open sockets that TCP alone will not report.
     private volatile long lastInboundMs = System.currentTimeMillis();
     private volatile long lastPingMs;
+    private long enqueuedFrames;
+    private long writtenFrames;
 
-    WsConn(Socket socket, OutputStream out) { this.socket = socket; this.out = out; }
+    WsConn(Socket socket, OutputStream out) {
+        this.socket = socket;
+        this.out = out;
+        Thread writer = new Thread(this::writeLoop,
+                "pool-6-thread-" + (WRITERS.incrementAndGet() % 100));
+        writer.setDaemon(true);
+        writer.start();
+    }
 
     /** Called by the frame reader for every inbound frame, cheap and lock-free. */
     void noteInbound() { lastInboundMs = System.currentTimeMillis(); }
@@ -26,53 +58,134 @@ public final class WsConn {
 
     /** Server-initiated WebSocket ping. Clients answer with a pong, which is what marks them live. */
     public void sendPing() {
-        try { lastPingMs = System.currentTimeMillis(); writeFrame(0x9, new byte[0]); }
-        catch (Throwable ignore) { close(); }
+        lastPingMs = System.currentTimeMillis();
+        enqueue(0x9, new byte[0]);
     }
 
     public void send(String text) {
         try {
-            byte[] payload = text.getBytes("UTF-8");
-            writeFrame(0x1, payload);
+            enqueue(0x1, text.getBytes("UTF-8"));
         } catch (Throwable t) {
             close();
         }
     }
 
-    void sendPong(byte[] payload) { try { writeFrame(0xA, payload); } catch (Throwable ignore) {} }
-    public void sendClose() { try { writeFrame(0x8, new byte[0]); } catch (Throwable ignore) {} finally { close(); } }
+    void sendPong(byte[] payload) { enqueue(0xA, payload); }
 
-    private void writeFrame(int opcode, byte[] payload) throws Exception {
-        if (closed) return;
-        synchronized (writeLock) {
-            int len = payload.length;
-            ByteArrayOutputStream h = new ByteArrayOutputStream();
-            h.write(0x80 | (opcode & 0x0F)); // FIN + opcode
-            if (len < 126) {
-                h.write(len);
-            } else if (len < 65536) {
-                h.write(126);
-                h.write((len >>> 8) & 0xFF);
-                h.write(len & 0xFF);
-            } else {
-                h.write(127);
-                for (int i = 7; i >= 0; i--) h.write((int) (((long) len >>> (8 * i)) & 0xFF));
+    private void enqueue(int opcode, byte[] payload) {
+        if (closed || closing) return;
+        synchronized (outbox) {
+            if (closed || closing) return;
+            if (outbox.size() >= MAX_QUEUED_FRAMES) {
+                // The peer stopped reading. Closing is better than growing without bound.
+                closed = true;
+                outbox.clear();
+                outbox.notifyAll();
+                try { socket.close(); } catch (Throwable ignore) {}
+                return;
             }
-            out.write(h.toByteArray());
-            out.write(payload);
-            out.flush();
+            outbox.addLast(new Frame(opcode, payload));
+            enqueuedFrames++;
+            outbox.notifyAll();
         }
     }
 
+    private void writeLoop() {
+        try {
+            while (true) {
+                Frame frame;
+                synchronized (outbox) {
+                    while (!closed && outbox.isEmpty()) outbox.wait();
+                    if (closed) return;
+                    frame = outbox.pollFirst();
+                }
+                if (frame == null) continue;
+                writeLock.lock();
+                try {
+                    if (closed) return;
+                    writeFrame(frame.opcode, frame.payload);
+                    out.flush();
+                } finally {
+                    writeLock.unlock();
+                }
+                synchronized (outbox) {
+                    writtenFrames++;
+                    outbox.notifyAll();
+                }
+            }
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            close();
+        }
+    }
+
+    /**
+     * 协议层关闭帧要赶在 socket 关闭前写出去。先把队列封口，再拿到写锁同步写一帧，之后 close。
+     * 入队中的事件帧在封口前已经排好，写线程会先写它们，顺序不乱。
+     */
+    public void sendClose() { closeWithOpcode(0x8, new byte[0]); }
+
     /** 带关闭码的关闭帧（协议里 4004 是令牌不对），随后断开。 */
     public void closeWith(int code) {
-        try { writeFrame(0x8, new byte[]{(byte) (code >>> 8), (byte) code}); }
-        catch (Throwable ignore) {}
-        finally { close(); }
+        closeWithOpcode(0x8, new byte[]{(byte) (code >>> 8), (byte) code});
+    }
+
+    private void closeWithOpcode(int opcode, byte[] payload) {
+        closing = true;
+        boolean locked = false;
+        try {
+            locked = writeLock.tryLock(200, TimeUnit.MILLISECONDS);
+            if (locked && !closed) {
+                writeFrame(opcode, payload);
+                out.flush();
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (locked) writeLock.unlock();
+            close();
+        }
+    }
+
+    /** 等已入队的帧真正写到 socket（测试与受控关停用；事件路径不调用）。 */
+    public boolean flush(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(1, timeoutMs);
+        synchronized (outbox) {
+            while (!closed && writtenFrames < enqueuedFrames) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return false;
+                try { outbox.wait(left); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return writtenFrames >= enqueuedFrames;
+        }
     }
 
     public void close() {
         closed = true;
+        synchronized (outbox) {
+            outbox.notifyAll();
+        }
         try { socket.close(); } catch (Throwable ignore) {}
+    }
+
+    private void writeFrame(int opcode, byte[] payload) throws Exception {
+        int len = payload.length;
+        ByteArrayOutputStream h = new ByteArrayOutputStream(10);
+        h.write(0x80 | (opcode & 0x0F)); // FIN + opcode
+        if (len < 126) {
+            h.write(len);
+        } else if (len < 65536) {
+            h.write(126);
+            h.write((len >>> 8) & 0xFF);
+            h.write(len & 0xFF);
+        } else {
+            h.write(127);
+            for (int i = 7; i >= 0; i--) h.write((int) (((long) len >>> (8 * i)) & 0xFF));
+        }
+        out.write(h.toByteArray());
+        out.write(payload);
     }
 }

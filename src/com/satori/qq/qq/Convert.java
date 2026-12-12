@@ -19,7 +19,6 @@ public final class Convert {
     private final MsgStore store;
 
     public Convert(QQClient qq, MsgStore store) { this.qq = qq; this.ref = qq.ref; this.store = store; }
-    public volatile String lastParseDebug = "";
 
     // ---------------- internal segments -> QQ elements (for sending) ----------------
 
@@ -440,25 +439,15 @@ public final class Convert {
         StringBuilder raw = new StringBuilder();
         String resourcePeer = chatType == QQClient.CT_GROUP ? String.valueOf(peerUin) : peerUid;
         parseElements(elements, segs, raw, chatType, resourcePeer, msgId);
-        if (segs.length() == 0) {
-            String peek = peekPlainText(elements);
-            if (!peek.isEmpty()) {
-                seg(segs, "text", "text", peek);
-                raw.append(peek);
-            }
+        // 诊断串过去无条件拼、还反复扫元素表；它没有读取方，删掉后每条消息少一次
+        // 完整的 peekPlainText 与几次字符串拼接。
+        String peek = "";
+        if (segs.length() == 0 || raw.length() == 0) peek = peekPlainText(elements);
+        if (segs.length() == 0 && !peek.isEmpty()) {
+            seg(segs, "text", "text", peek);
+            raw.append(peek);
         }
-        lastParseDebug = "elsIsList=" + (elements instanceof List)
-                + " n=" + (elements instanceof List<?> items ? items.size() : -1)
-                + " segs=" + segs.length() + " rawLen=" + raw.length()
-                + " peek=" + peekPlainText(elements)
-                + " cls=" + rec.getClass().getSimpleName()
-                + " time=" + msgTime
-                + " seq=" + msgSeq
-                + " rawT=" + String.valueOf(ref.get(rec, "msgTime"));
-        if (raw.length() == 0) {
-            String peek = peekPlainText(elements);
-            if (!peek.isEmpty()) raw.append(peek);
-        }
+        if (raw.length() == 0 && !peek.isEmpty()) raw.append(peek);
         if (raw.length() > 0) {
             sr.content = raw.toString();
             store.put(sr);

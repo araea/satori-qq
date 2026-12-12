@@ -57,6 +57,7 @@ HTTP 请求带 `Authorization: Bearer <token>`。缺失令牌返回 401，令牌
 ## 链接
 
 - [Satori v1 接口](docs/SATORI_SUPPORT.md)
+- 消息检索默认走 QQ 本地全文索引（`internal/message_search`），覆盖整段聊天历史，支持 `next` 翻页与全库/单会话两种范围
 - 群身份头衔：`internal/title_list` 读目录与角色，`internal/title_wear` 给自己佩戴身份头衔，或由群主写一枚「群主 / 管理员」专属头衔
 - [Satori 协议](https://satori.chat/zh-CN/protocol/api.html)
 - [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE)

@@ -38,6 +38,8 @@ final class Inbound implements QQClient.Listener {
 
     /** 已成功投递的 msgId，防内核重复推送。 */
     private final Set<Long> emitted = ConcurrentHashMap.newKeySet();
+    /** 真正走完事件投递的 msgId；撤回要等它，不能只看「已登记」。 */
+    private final Set<Long> delivered = ConcurrentHashMap.newKeySet();
     private final Set<Long> selfSendPolling = ConcurrentHashMap.newKeySet();
     private final Set<String> pendingRecalls = ConcurrentHashMap.newKeySet();
 
@@ -68,6 +70,7 @@ final class Inbound implements QQClient.Listener {
 
     void reset() {
         emitted.clear();
+        delivered.clear();
         pendingRecalls.clear();
     }
 
@@ -195,12 +198,16 @@ final class Inbound implements QQClient.Listener {
             }
             if (msgId != 0) {
                 emitted.add(msgId);
-                if (emitted.size() > 8000) emitted.clear();
+                if (emitted.size() > 8000) {
+                    emitted.clear();
+                    delivered.clear();
+                }
             }
             emit.incrementAndGet();
             if (!noticeType.isEmpty()) notice.incrementAndGet();
             if (ev.optBoolean("manual_self", false)) manualSelf.incrementAndGet();
             events.emit(ev);
+            if (msgId != 0) delivered.add(msgId);
             L.d("event -> " + ev.optString("post_type") + "/"
                     + ev.optString("message_type", noticeType) + " from " + ev.optLong("user_id"));
             return Outcome.EMITTED;
@@ -413,7 +420,7 @@ final class Inbound implements QQClient.Listener {
 
     /** 已登记不等于已投递：Convert 先写 MsgStore，随后才 emit message-created。 */
     private boolean originalDelivered(RecallHint h) {
-        return h.msgId != 0 && (emitted.contains(h.msgId) || sender.isEcho(h.msgId));
+        return h.msgId != 0 && (delivered.contains(h.msgId) || sender.isEcho(h.msgId));
     }
 
     private void resolveRecall(RecallHint h, int attempt) {

@@ -9,6 +9,7 @@ import com.satori.qq.satori.Protocol;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +33,9 @@ final class Events {
     /** Replay storage only; events are broadcast before this method returns and are never batched. */
     private static final int REPLAY_BUFFER = 4096;
 
+    /** 重放缓冲里的一条：客户端要的是原样的帧，不必为每一页重新序列化 JSONObject。 */
+    private record Replay(long sn, String payload) {}
+
     private final Cfg cfg;
     private final Identity identity;
     private final Directory directory;
@@ -47,7 +51,9 @@ final class Events {
     private final Map<WsConn, JSONObject> awaiting = new ConcurrentHashMap<>();
     private final AtomicLong sn = new AtomicLong(System.currentTimeMillis());
     private final String session = UUID.randomUUID().toString();
-    private final ArrayDeque<JSONObject> recent = new ArrayDeque<>();
+    private final ArrayDeque<Replay> recent = new ArrayDeque<>();
+    /** 成员变动去重是「读-判-写」，并发投递同一个人时要串行一下；转换本身已经不在全局锁里。 */
+    private final Object memberLock = new Object();
     private final Set<Long> seenRecalls = ConcurrentHashMap.newKeySet();
     /**
      * 成员变动去重，即时灰条与较慢的成员列表回调说的是同一次进群时只投递一次。
@@ -80,6 +86,11 @@ final class Events {
 
     // Server-side heartbeat counters, surfaced in /healthz. Application-level OP_PING answers
     // are handled in onText; these count the transport-level pings we initiate.
+    private final AtomicLong emitted = new AtomicLong();
+    private final AtomicLong convertNanos = new AtomicLong();
+    private final AtomicLong deliveryNanos = new AtomicLong();
+    private final AtomicLong maxConvertNanos = new AtomicLong();
+    private final AtomicLong maxDeliveryNanos = new AtomicLong();
     private final AtomicLong pings = new AtomicLong();
     private final AtomicLong pongs = new AtomicLong();
     private final AtomicLong reaped = new AtomicLong();
@@ -188,14 +199,14 @@ final class Events {
     }
 
     private void replay(WsConn conn, long afterSn) {
-        List<JSONObject> snapshot;
+        List<Replay> snapshot;
         synchronized (recent) {
             snapshot = new ArrayList<>(recent);
         }
-        for (JSONObject body : snapshot) {
-            if (body.optLong("sn") <= afterSn) continue;
+        for (Replay entry : snapshot) {
+            if (entry.sn() <= afterSn) continue;
             try {
-                conn.send(frame(OP_EVENT, body).toString());
+                conn.send(entry.payload());
             } catch (Throwable ignore) {
                 // 这条连接写不出去了，由心跳回收
             }
@@ -204,6 +215,11 @@ final class Events {
 
     private static JSONObject frame(int op, JSONObject body) throws Exception {
         return new JSONObject().put("op", op).put("body", body == null ? JSONObject.NULL : body);
+    }
+
+    /** 已经序列化好的 body 直接拼进帧，省掉一次 JSONObject → String。 */
+    private static String frameRaw(int op, String bodyJson) {
+        return "{\"op\":" + op + ",\"body\":" + bodyJson + "}";
     }
 
     // ------------------------------------------------------------------ 发布
@@ -220,18 +236,50 @@ final class Events {
 
     private void emit(JSONObject ob, long joinedAtMs) {
         if (parkJoin(ob)) return;
-        synchronized (lock) {
-            try {
-                releaseJoinsBefore(ob);
-                directory.attachGroupName(ob);
-                directory.attachMemberName(ob);
-                JSONObject body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
-                // 转换真的成功后才登记去重，避免一次临时异常把后续兜底也吞掉。
-                if (body != null && firstMemberChange(ob, joinedAtMs)) emitSatori(body);
-            } catch (Throwable t) {
-                L.e("emit event", t);
-            }
+        long convertStart = System.nanoTime();
+        JSONObject body;
+        try {
+            // 转换（读内核字段、拼 Satori JSON）放在全局投递锁之外：一条大消息或一次资料查询
+            // 不该挡住其它会话的事件；锁里只剩「编号、序列化、入队」。
+            releaseJoinsBefore(ob);
+            directory.attachGroupName(ob);
+            directory.attachMemberName(ob);
+            body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
+            // 转换真的成功后才登记去重，避免一次临时异常把后续兜底也吞掉。
+            if (body == null || !firstMemberChange(ob, joinedAtMs)) return;
+        } catch (Throwable t) {
+            L.e("emit event", t);
+            return;
         }
+        long convertN = System.nanoTime() - convertStart;
+        long deliveryStart = System.nanoTime();
+        try {
+            emitSatori(body);
+        } catch (Throwable t) {
+            L.e("emitSatori", t);
+            return;
+        }
+        long deliveryN = System.nanoTime() - deliveryStart;
+        emitted.incrementAndGet();
+        convertNanos.addAndGet(convertN);
+        deliveryNanos.addAndGet(deliveryN);
+        maxConvertNanos.accumulateAndGet(convertN, Math::max);
+        maxDeliveryNanos.accumulateAndGet(deliveryN, Math::max);
+    }
+
+    /** 事件热路径的现场数字：转换与投递分开计时，调优时不必猜瓶颈在哪一段。 */
+    JSONObject stats() throws Exception {
+        long n = Math.max(1, emitted.get());
+        int recentSize;
+        synchronized (recent) { recentSize = recent.size(); }
+        return new JSONObject()
+                .put("emitted", emitted.get())
+                .put("clients", identified.size())
+                .put("replay", recentSize)
+                .put("convert_avg_us", convertNanos.get() / n / 1000)
+                .put("convert_max_us", maxConvertNanos.get() / 1000)
+                .put("delivery_avg_us", deliveryNanos.get() / n / 1000)
+                .put("delivery_max_us", maxDeliveryNanos.get() / 1000);
     }
 
     // ------------------------------------------------------------------ 认不出人的入群
@@ -293,26 +341,32 @@ final class Events {
         String prefix = group + ":";
         boolean removed = "group_decrease".equals(ob.optString("notice_type"));
         long leaving = removed ? ob.optLong("user_id") : 0;
+        // 先把能认出来的都摘下来，再逐条投递：releaseJoin 会回到 emit，而 emit 又会调用本方法；
+        // 边遍历边递归投递时，一次进来几十个新人就能把栈打穿。
+        Map<String, Long> ready = new LinkedHashMap<>();
         for (String key : new ArrayList<>(parkedJoins.keySet())) {
             if (!key.startsWith(prefix)) continue;
             long uin = store.uinOf(key.substring(prefix.length()));
             if (uin == 0) continue;
             if (removed && uin == leaving) parkedJoins.remove(key);
-            else releaseJoin(key, uin);
+            else if (parkedJoins.remove(key) != null) ready.put(key, uin);
         }
+        for (Map.Entry<String, Long> entry : ready.entrySet()) releaseJoin(entry.getKey(), entry.getValue());
     }
 
     void emitSatori(JSONObject body) throws Exception {
         synchronized (lock) {
-            body.put("sn", sn.incrementAndGet());
+            long n = sn.incrementAndGet();
+            body.put("sn", n);
             freshness.observe(body);
+            String json = body.toString();
+            String payload = frameRaw(OP_EVENT, json);
             synchronized (recent) {
-                recent.addLast(body);
+                recent.addLast(new Replay(n, payload));
                 while (recent.size() > REPLAY_BUFFER) recent.removeFirst();
             }
-            String payload = frame(OP_EVENT, body).toString();
             for (WsConn c : identified) c.send(payload);
-            webhooks.deliver(OP_EVENT, body.toString());
+            webhooks.deliver(OP_EVENT, json);
         }
     }
 
@@ -327,7 +381,7 @@ final class Events {
                 JSONObject body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
                 if (body == null) return;
                 body.put("sn", sn.incrementAndGet());
-                conn.send(frame(OP_EVENT, body).toString());
+                conn.send(frameRaw(OP_EVENT, body.toString()));
             } catch (Throwable t) {
                 L.e("pending request delivery", t);
             }
@@ -340,6 +394,12 @@ final class Events {
      * @param joinedAtMs 这个人这次进群的时刻（毫秒）；0 按现在算
      */
     boolean firstMemberChange(JSONObject ob, long joinedAtMs) {
+        synchronized (memberLock) {
+            return firstMemberChangeLocked(ob, joinedAtMs);
+        }
+    }
+
+    private boolean firstMemberChangeLocked(JSONObject ob, long joinedAtMs) {
         if (ob == null) return true;
         String type = ob.optString("notice_type", "");
         boolean joined = "group_increase".equals(type);
@@ -435,9 +495,10 @@ final class Events {
                         .put("type", "login-updated")
                         .put("timestamp", System.currentTimeMillis())
                         .put("login", identity.loginFull());
-                String payload = frame(OP_EVENT, body).toString();
+                String json = body.toString();
+                String payload = frameRaw(OP_EVENT, json);
                 for (WsConn c : identified) c.send(payload);
-                webhooks.deliver(OP_EVENT, body.toString());
+                webhooks.deliver(OP_EVENT, json);
             } catch (Throwable t) {
                 L.e("login-updated", t);
             }

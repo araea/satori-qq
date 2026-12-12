@@ -59,6 +59,8 @@ public final class QQClient {
     public static final String VIDEO_URL_CB = "com.tencent.qqnt.kernel.nativeinterface.IVideoPlayUrlCallback";
     public static final String VIDEO_CODEC = "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType";
     public static final String RM_EX_PARAMS = "com.tencent.qqnt.kernel.nativeinterface.RMReqExParams";
+    public static final String SEARCH_LISTENER = "com.tencent.qqnt.kernel.nativeinterface.IKernelSearchListener";
+    public static final String SEARCH_PARAMS = "com.tencent.qqnt.kernel.nativeinterface.SearchMsgWithKeywordsParams";
 
     public static final int CT_C2C = 1;
     public static final int CT_GROUP = 2;
@@ -86,6 +88,10 @@ public final class QQClient {
     private volatile Listener listener;
     private volatile String selfUin = "";
     private volatile String selfNick = "";
+    /** 账号探测的短缓存：selfUin()/selfNick() 是每条消息、每个事件都要走的热路径，而
+     *  AppRuntime 那两步是反射调用。换号由 Monitor 每秒复查，1 秒的滞后不影响判定。 */
+    private volatile long identityAtMs;
+    private static final long IDENTITY_TTL_MS = 1000L;
     private final ConcurrentHashMap<Long, SendReceipt> pendingSends =
             new ConcurrentHashMap<>();
     private volatile String lastSend = "none";
@@ -125,6 +131,9 @@ public final class QQClient {
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Map<String, Object>>
             groupMemberCache = new ConcurrentHashMap<>();
+    /** 同一份成员表的 uin → 成员对象索引；按号码查人不必扫完整的两千人表。 */
+    private final ConcurrentHashMap<Long, Map<Long, Object>>
+            groupMemberByUin = new ConcurrentHashMap<>();
     /** 每个群的成员表是什么时候拉的（毫秒）：旧了就在后台换新，身份变动不至于一直报旧的。 */
     private final ConcurrentHashMap<Long, Long> groupMemberFetchedAt = new ConcurrentHashMap<>();
     /** 每个群成员表的版本号：成员资料一变就加一，Directory 用它判断缓存还能不能用。 */
@@ -278,6 +287,369 @@ public final class QQClient {
 
     public void forgetTransWait(String fileId) {
         if (fileId != null && !fileId.isEmpty()) transWaits.remove(fileId);
+    }
+
+    // -------------------------------------------------------- 本地历史全文检索
+
+    /**
+     * QQ 自己的本地消息全文索引（{@code nt_msg.db} 旁的 group_msg_fts.db / buddy_msg_fts.db）。
+     *
+     * <p>内核的 {@code IKernelSearchService.searchMsgWithKeywords} 只回 ack，结果从
+     * {@code IKernelSearchListener.onSearchMsgKeywordsResult} 回来；每页带 searchId 与 hasMore，
+     * 继续翻页用 {@code searchMoreMsgWithKeywords}。这是 QQ 聊天记录搜索页用的同一条路，
+     * 覆盖整个本地历史，不是本模块那四千条的环。索引不存在（新装、未同步）时返回 0，调用方
+     * 退回内存检索。
+     */
+    public static final class FtsPage {
+        public int searchId;
+        public int code = -1;
+        public String msg = "";
+        public boolean hasMore;
+        public boolean timedOut;
+        public List<?> items = Collections.emptyList();
+        public String describe() {
+            if (timedOut) return "timeout";
+            return (msg == null || msg.isEmpty() ? "code=" + code : "code=" + code + " " + msg)
+                    + " n=" + (items == null ? 0 : items.size()) + (hasMore ? "+more" : "");
+        }
+    }
+
+    /** 会话级检索的一页：resultItems 是 SearchChatSummaryItem，每个带自己的 msgItem 列表。 */
+    public static final class ChatSearchPage {
+        public int searchId;
+        public boolean hasMore;
+        public boolean timedOut;
+        public List<?> items = Collections.emptyList();
+        public String describe() {
+            if (timedOut) return "timeout";
+            return "n=" + (items == null ? 0 : items.size()) + (hasMore ? "+more" : "");
+        }
+    }
+
+    private static final class FtsWait {
+        final CountDownLatch latch = new CountDownLatch(1);
+        volatile Object result;
+        volatile int code = -1;
+        volatile String msg = "";
+    }
+
+    /** searchId → 正在等这一页的调用方。结果可能先于 searchMsgWithKeywords 返回，先放 early。 */
+    private final ConcurrentHashMap<Integer, FtsWait> ftsWaits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Object> ftsEarly = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, FtsWait> chatWaits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Object> chatEarly = new ConcurrentHashMap<>();
+    private volatile Object searchListenerSession;
+
+    private final class SearchHandler implements InvocationHandler {
+        @Override public Object invoke(Object proxy, Method m, Object[] args) {
+            try {
+                if ("onSearchMsgKeywordsResult".equals(m.getName()) && args != null && args.length > 0) {
+                    deliverFts(args[0]);
+                } else if ("onSearchChatsKeywordsResult".equals(m.getName()) && args != null && args.length > 0) {
+                    deliverChats(args[0]);
+                }
+            } catch (Throwable t) {
+                L.e("search listener." + (m == null ? "?" : m.getName()), t);
+            }
+            return defaultReturn(m);
+        }
+    }
+
+    private void deliverFts(Object result) {
+        if (result == null) return;
+        int searchId;
+        try { searchId = Ref.asInt(ref.get(result, "searchId")); }
+        catch (Throwable t) { return; }
+        FtsWait wait = ftsWaits.get(searchId);
+        if (wait != null) {
+            wait.result = result;
+            wait.latch.countDown();
+            return;
+        }
+        // The callback can beat the synchronous return of searchMsgWithKeywords.
+        ftsEarly.put(searchId, result);
+        if (ftsEarly.size() > 8) {
+            Iterator<Integer> it = ftsEarly.keySet().iterator();
+            if (it.hasNext()) { it.next(); it.remove(); }
+        }
+    }
+
+    private void deliverChats(Object result) {
+        if (result == null) return;
+        int searchId;
+        try { searchId = Ref.asInt(ref.get(result, "searchId")); }
+        catch (Throwable t) { return; }
+        FtsWait wait = chatWaits.get(searchId);
+        if (wait != null) {
+            wait.result = result;
+            wait.latch.countDown();
+            return;
+        }
+        chatEarly.put(searchId, result);
+        if (chatEarly.size() > 8) {
+            Iterator<Integer> it = chatEarly.keySet().iterator();
+            if (it.hasNext()) { it.next(); it.remove(); }
+        }
+    }
+
+    private static Object defaultReturn(Method m) {
+        if (m == null) return null;
+        Class<?> r = m.getReturnType();
+        if (!r.isPrimitive()) return null;
+        if (r == boolean.class) return false;
+        if (r == long.class) return 0L;
+        if (r == int.class) return 0;
+        if (r == double.class) return 0d;
+        if (r == float.class) return 0f;
+        if (r == short.class) return (short) 0;
+        if (r == byte.class) return (byte) 0;
+        if (r == char.class) return (char) 0;
+        return null;
+    }
+
+    private void tryRegisterSearchListener(Object targetSession) {
+        if (searchListenerSession == targetSession) return;
+        Object svc = getSearchService(targetSession);
+        if (svc == null) return;
+        try {
+            Object proxy = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(SEARCH_LISTENER)},
+                    new SearchHandler());
+            ref.call(svc, "addKernelSearchListener", proxy);
+            searchListenerSession = targetSession;
+            L.i("Registered IKernelSearchListener (local history search)");
+        } catch (Throwable t) {
+            // 旧版 QQ 没有这个服务时不影响其它能力；检索退回内存。
+            L.i("IKernelSearchListener unavailable: " + t);
+        }
+    }
+
+    /** 本地全文检索一页。searchFields 语义按 QQ 搜索页：0 全部字段、1 只搜正文。 */
+    public FtsPage searchMsgWithKeywords(List<String> keywords, int chatType, String peerUid,
+                                         int pageLimit, int searchFields, long timeoutMs) {
+        FtsPage page = new FtsPage();
+        Object svc = getSearchService();
+        if (svc == null) {
+            page.msg = "kernel session not ready";
+            return page;
+        }
+        if (keywords == null || keywords.isEmpty()) {
+            page.msg = "missing keywords";
+            return page;
+        }
+        int id = 0;
+        try {
+            Object params = ref.neu(SEARCH_PARAMS);
+            ref.set(params, "chatType", chatType);
+            ref.set(params, "peerUid", peerUid == null ? "" : peerUid);
+            ref.set(params, "guildId", 0L);
+            ref.set(params, "pageLimit", Math.max(1, Math.min(pageLimit, 100)));
+            ref.set(params, "searchFields", searchFields);
+            final int[] code = {-1};
+            final String[] msg = {""};
+            final CountDownLatch ack = new CountDownLatch(1);
+            Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(IOPERATE_CB)}, (p, m, a) -> {
+                if ("onResult".equals(m.getName())) {
+                    if (a != null && a.length >= 1) code[0] = Ref.asInt(a[0]);
+                    if (a != null && a.length >= 2) msg[0] = Ref.asStr(a[1]);
+                    ack.countDown();
+                }
+                return null;
+            });
+            ArrayList<String> words = new ArrayList<>(keywords);
+            id = Ref.asInt(ref.call(svc, "searchMsgWithKeywords", words, params, cb));
+            page.searchId = Math.max(0, id);
+            if (id <= 0) {
+                ack.await(Math.min(timeoutMs, 2000L), TimeUnit.MILLISECONDS);
+                page.code = code[0];
+                page.msg = msg[0] == null ? "search rejected" : msg[0];
+                return page;
+            }
+            Object result = awaitFts(id, timeoutMs);
+            if (result == null) {
+                page.timedOut = true;
+                page.msg = "search callback timeout";
+                return page;
+            }
+            page.code = code[0];
+            page.msg = msg[0] == null ? "" : msg[0];
+            fillFtsPage(page, result);
+            return page;
+        } catch (Throwable t) {
+            L.e("searchMsgWithKeywords", t);
+            page.msg = String.valueOf(t);
+            if (id > 0) cancelFts(id);
+            return page;
+        }
+    }
+
+    /** 继续取下一页；searchId 来自上一页。 */
+    public FtsPage searchMoreMsgWithKeywords(int searchId, long timeoutMs) {
+        FtsPage page = new FtsPage();
+        page.searchId = searchId;
+        Object svc = getSearchService();
+        if (svc == null || searchId <= 0) {
+            page.msg = "kernel session not ready";
+            return page;
+        }
+        try {
+            Object result = awaitFts(searchId, timeoutMs, () -> {
+                try {
+                    ref.call(svc, "searchMoreMsgWithKeywords", searchId);
+                } catch (Throwable t) {
+                    throw new RuntimeException(t);
+                }
+            });
+            if (result == null) {
+                page.timedOut = true;
+                page.msg = "searchMore timeout";
+                return page;
+            }
+            page.code = 0;
+            fillFtsPage(page, result);
+            return page;
+        } catch (Throwable t) {
+            page.msg = String.valueOf(t);
+            return page;
+        }
+    }
+
+    private void fillFtsPage(FtsPage page, Object result) {
+        int sid = Ref.asInt(ref.get(result, "searchId"));
+        if (sid > 0) page.searchId = sid;
+        page.hasMore = Ref.asBool(ref.get(result, "hasMore"));
+        Object items = ref.get(result, "resultItems");
+        page.items = items instanceof List<?> list ? list : Collections.emptyList();
+    }
+
+    private Object awaitFts(int searchId, long timeoutMs) throws InterruptedException {
+        return awaitFts(searchId, timeoutMs, null);
+    }
+
+    private Object awaitFts(int searchId, long timeoutMs, Runnable kick) throws InterruptedException {
+        Object early = ftsEarly.remove(searchId);
+        if (early != null) return early;
+        FtsWait wait = new FtsWait();
+        ftsWaits.put(searchId, wait);
+        try {
+            if (kick != null) kick.run();
+            if (!wait.latch.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS)) return null;
+            return wait.result;
+        } finally {
+            ftsWaits.remove(searchId, wait);
+        }
+    }
+
+    /**
+     * 会话级全文检索：一次回多段会话的摘要，每条摘要带自己的 {@code msgItem} 列表。
+     * 这是 QQ 聊天记录搜索页「全部会话」用的那条路；比按会话逐个搜快得多，也不会漏掉
+     * 联系人表里没列出来的临时会话。
+     */
+    public ChatSearchPage searchChatsWithKeywords(List<String> keywords, int searchFields,
+                                                  int pageLimit, long timeoutMs) {
+        ChatSearchPage page = new ChatSearchPage();
+        Object svc = getSearchService();
+        if (svc == null) return page;
+        if (keywords == null || keywords.isEmpty()) return page;
+        int id = 0;
+        try {
+            final int[] code = {-1};
+            final String[] msg = {""};
+            final CountDownLatch ack = new CountDownLatch(1);
+            Object cb = Proxy.newProxyInstance(ref.cl, new Class[]{ref.cls(IOPERATE_CB)}, (p, m, a) -> {
+                if ("onResult".equals(m.getName())) {
+                    if (a != null && a.length >= 1) code[0] = Ref.asInt(a[0]);
+                    if (a != null && a.length >= 2) msg[0] = Ref.asStr(a[1]);
+                    ack.countDown();
+                }
+                return null;
+            });
+            id = Ref.asInt(ref.call(svc, "searchChatsWithKeywords", new ArrayList<>(keywords),
+                    searchFields, Math.max(1, Math.min(pageLimit, 100)), cb));
+            page.searchId = Math.max(0, id);
+            if (id <= 0) {
+                ack.await(Math.min(timeoutMs, 2000L), TimeUnit.MILLISECONDS);
+                return page;
+            }
+            Object result = awaitChats(id, timeoutMs);
+            if (result == null) {
+                page.timedOut = true;
+                return page;
+            }
+            fillChatPage(page, result);
+            return page;
+        } catch (Throwable t) {
+            L.e("searchChatsWithKeywords", t);
+            if (id > 0) cancelChats(id);
+            return page;
+        }
+    }
+
+    public ChatSearchPage searchMoreChatsWithKeywords(int searchId, long timeoutMs) {
+        ChatSearchPage page = new ChatSearchPage();
+        page.searchId = searchId;
+        Object svc = getSearchService();
+        if (svc == null || searchId <= 0) return page;
+        try {
+            Object result = awaitChats(searchId, timeoutMs, () -> {
+                try { ref.call(svc, "searchMoreChatsWithKeywords", searchId); }
+                catch (Throwable t) { throw new RuntimeException(t); }
+            });
+            if (result == null) {
+                page.timedOut = true;
+                return page;
+            }
+            fillChatPage(page, result);
+            return page;
+        } catch (Throwable t) {
+            page.timedOut = true;
+            return page;
+        }
+    }
+
+    private void fillChatPage(ChatSearchPage page, Object result) {
+        int sid = Ref.asInt(ref.get(result, "searchId"));
+        if (sid > 0) page.searchId = sid;
+        page.hasMore = Ref.asBool(ref.get(result, "hasMore"));
+        Object items = ref.get(result, "resultItems");
+        page.items = items instanceof List<?> list ? list : Collections.emptyList();
+    }
+
+    private Object awaitChats(int searchId, long timeoutMs) throws InterruptedException {
+        return awaitChats(searchId, timeoutMs, null);
+    }
+
+    private Object awaitChats(int searchId, long timeoutMs, Runnable kick) throws InterruptedException {
+        Object early = chatEarly.remove(searchId);
+        if (early != null) return early;
+        FtsWait wait = new FtsWait();
+        chatWaits.put(searchId, wait);
+        try {
+            if (kick != null) kick.run();
+            if (!wait.latch.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS)) return null;
+            return wait.result;
+        } finally {
+            chatWaits.remove(searchId, wait);
+        }
+    }
+
+    public void cancelChats(int searchId) {
+        if (searchId <= 0) return;
+        chatWaits.remove(searchId);
+        chatEarly.remove(searchId);
+        Object svc = getSearchService();
+        if (svc == null) return;
+        try { ref.call(svc, "cancelSearchChatsWithKeywords", searchId, 0, ""); }
+        catch (Throwable ignore) {}
+    }
+
+    public void cancelFts(int searchId) {
+        if (searchId <= 0) return;
+        ftsWaits.remove(searchId);
+        ftsEarly.remove(searchId);
+        Object svc = getSearchService();
+        if (svc == null) return;
+        try { ref.call(svc, "cancelSearchMsgWithKeywords", searchId, 0, ""); }
+        catch (Throwable ignore) { try { ref.call(svc, "cancelSearchMsgWithKeywords", searchId); } catch (Throwable no) {} }
     }
 
     public Object takeGroupFileList(int reqId, long groupCode, long timeoutMs) throws InterruptedException {
@@ -534,7 +906,9 @@ public final class QQClient {
             groupListenerSession = null;
             buddyListenerRegistered = false;
             buddyListenerSession = null;
+            searchListenerSession = null;
             groupInfoCache.clear();
+            invalidateIdentity();
         }
         session = s;
         L.d("Captured wrapper session: " + s.getClass().getName());
@@ -657,7 +1031,10 @@ public final class QQClient {
         try { return ref.call(s, "getRecentContactService"); } catch (Throwable t) { return null; }
     }
     public Object getSearchService() {
-        Object s = session; if (s == null) return null;
+        return getSearchService(session);
+    }
+    private Object getSearchService(Object s) {
+        if (s == null) return null;
         try { return ref.call(s, "getSearchService"); } catch (Throwable t) { return null; }
     }
     public Object getCollectionService() {
@@ -681,6 +1058,7 @@ public final class QQClient {
             L.i("Registered IKernelMsgListener (receiving messages)");
             tryRegisterGroupListener();
             tryRegisterBuddyListener();
+            tryRegisterSearchListener(targetSession);
             refreshPendingRequestsAsync();
         } catch (Throwable t) {
             L.e("Failed to register msg listener", t);
@@ -781,8 +1159,16 @@ public final class QQClient {
 
     // ---------- identity ----------
     public String selfUin() {
+        long now = System.currentTimeMillis();
+        if (!selfUin.isEmpty() && now - identityAtMs < IDENTITY_TTL_MS) return selfUin;
         String current = currentUin();
         return current.isEmpty() ? selfUin : current;
+    }
+
+    /** 换号、重连后强制下一次 selfUin()/selfNick() 重新问宿主。 */
+    public void invalidateIdentity() {
+        identityAtMs = 0;
+        selfNick = "";
     }
 
     /** Strict current account probe. Unlike selfUin(), this never falls back to a cached account. */
@@ -796,14 +1182,20 @@ public final class QQClient {
                 u = u.trim();
                 if (u.isEmpty() || "0".equals(u)) return "";
                 if (!u.equals(selfUin)) { selfUin = u; selfNick = ""; groupInfoCache.clear(); }
-                String nk = tryStr(rt, "getCurrentNickname");
-                if (nk != null && !nk.isEmpty()) selfNick = nk;
+                if (selfNick.isEmpty()) {
+                    String nk = tryStr(rt, "getCurrentNickname");
+                    if (nk != null && !nk.isEmpty()) selfNick = nk;
+                }
+                identityAtMs = System.currentTimeMillis();
                 return u;
             }
         } catch (Throwable t) { L.e("currentUin", t); }
         return "";
     }
-    public String selfNick() { currentUin(); return selfNick; }
+    public String selfNick() {
+        if (selfNick.isEmpty() || System.currentTimeMillis() - identityAtMs >= IDENTITY_TTL_MS) currentUin();
+        return selfNick;
+    }
 
     /** Installed host QQ version, read dynamically so get_version_info survives client upgrades. */
     public String qqVersion() {
@@ -1496,8 +1888,8 @@ public final class QQClient {
 
     private MsgListResult hydrate(int chatType, String peerUid, MsgListResult src) {
         if (!hasRecords(src)) return src;
-        ArrayList<Object> full = new ArrayList<>();
-        boolean changed = false;
+        ArrayList<Object> full = new ArrayList<>(src.records.size());
+        ArrayList<Long> missing = new ArrayList<>();
         for (Object rec : src.records) {
             if (recordHasElements(rec)) {
                 full.add(rec);
@@ -1505,16 +1897,28 @@ public final class QQClient {
             }
             long id = 0;
             try { id = Ref.asLong(ref.get(rec, "msgId")); } catch (Throwable ignore) {}
-            if (id == 0) {
-                full.add(rec);
-                continue;
-            }
-            MsgListResult got = getMsgsByMsgId(chatType, peerUid, id);
-            if (hasRecords(got)) {
-                full.add(got.records.get(0));
+            if (id != 0) missing.add(id);
+            full.add(rec);
+        }
+        if (missing.isEmpty()) return src;
+        // 一条历史页里五十条空壳，原来要发五十次 getMsgsByMsgId；内核这个接口本来就收
+        // ArrayList<Long>，一次取回整页，冷启动翻旧消息的延迟从几十次往返降到一次。
+        MsgListResult got = getMsgsByMsgIds(chatType, peerUid, missing);
+        if (!hasRecords(got)) return src;
+        Map<Long, Object> byId = new HashMap<>();
+        for (Object rec : got.records) {
+            try { byId.put(Ref.asLong(ref.get(rec, "msgId")), rec); } catch (Throwable ignore) {}
+        }
+        boolean changed = false;
+        for (int i = 0; i < full.size(); i++) {
+            Object old = full.get(i);
+            if (recordHasElements(old)) continue;
+            long id = 0;
+            try { id = Ref.asLong(ref.get(old, "msgId")); } catch (Throwable ignore) {}
+            Object replacement = byId.get(id);
+            if (replacement != null) {
+                full.set(i, replacement);
                 changed = true;
-            } else {
-                full.add(rec);
             }
         }
         if (changed) src.records = full;
@@ -1743,6 +2147,37 @@ public final class QQClient {
         return r;
     }
 
+    /**
+     * 最近会话（按活跃顺序），每项 {chatType, peerUid, peerUin}。全库检索用它挑先搜哪些会话：
+     * 常聊的群/好友排在前面，内存与内核都不用一次扫完所有联系人。
+     */
+    public List<String[]> recentPeers(int limit) {
+        List<String[]> out = new ArrayList<>();
+        try {
+            Object svc = getRecentContactService();
+            if (svc == null) return out;
+            Object info;
+            try { info = ref.call(svc, "getRecentContactListSyncLimit", Math.max(1, limit)); }
+            catch (Throwable ignore) { info = ref.call(svc, "getRecentContactListSync"); }
+            if (info == null) return out;
+            Object list = ref.get(info, "changedList");
+            if (!(list instanceof List<?> items)) return out;
+            for (Object c : items) {
+                if (c == null) continue;
+                int type = Ref.asInt(ref.get(c, "chatType"));
+                if (type != CT_C2C && type != CT_GROUP) continue;
+                String uid = Ref.asStr(ref.get(c, "peerUid"));
+                long uin = Ref.asLong(ref.get(c, "peerUin"));
+                if (uid.isEmpty() && uin != 0) uid = String.valueOf(uin);
+                if (uid.isEmpty()) continue;
+                out.add(new String[]{String.valueOf(type), uid, String.valueOf(uin)});
+            }
+        } catch (Throwable t) {
+            L.e("recentPeers", t);
+        }
+        return out;
+    }
+
     public Anchor recentAnchor(int chatType, String peerUid) {
         Anchor a = new Anchor();
         try {
@@ -1786,6 +2221,9 @@ public final class QQClient {
                     getMsgs(chatType, peerUid, messageSeq, count, queryOrder));
             trace.append(" bySeq=").append(describeList(bySeq)).append(hasElements(bySeq) ? "+el" : "");
             if (hasElements(bySeq)) return finishHistory(bySeq, trace);
+            // 游标查询成功但记录是空壳：这一页仍然属于请求的位置，不要退到「最新一页」，
+            // 那会把旧游标悄悄变成第一页，客户端翻页时看到重复内容。
+            if (hasRecords(bySeq) && messageSeq > 0 && bySeq.ok()) return finishHistory(bySeq, trace);
         }
         MsgListResult db = getLatestDbMsgs(chatType, peerUid, count);
         trace.append(" db=").append(describeList(db)).append(hasElements(db) ? "+el" : "");
@@ -1904,7 +2342,7 @@ public final class QQClient {
         trace.append(" sample=").append(sampleRecord(r));
         if (!r.texts.isEmpty()) trace.append(" texts=").append(r.texts.size());
         r.trace = trace.toString();
-        L.e(r.trace, null);
+        L.d(r.trace);
         // Same reasoning as dumpSent: the trace belongs in logcat, not in a file in Android/data.
         if (L.verbose()) try {
             File f = Paths.of("history.txt");
@@ -1994,20 +2432,26 @@ public final class QQClient {
     }
 
     public MsgListResult getMsgsByMsgId(int chatType, String peerUid, long msgId) {
+        return getMsgsByMsgIds(chatType, peerUid, msgId == 0 ? Collections.emptyList() : List.of(msgId));
+    }
+
+    /** 批量按 msgId 取记录：整页空壳一次补齐，内部只发一条内核请求。 */
+    public MsgListResult getMsgsByMsgIds(int chatType, String peerUid, Collection<Long> ids) {
         MsgListResult r = new MsgListResult();
         Object msgService = getMsgService();
         if (msgService == null) {
             r.msg = "kernel session not ready";
             return r;
         }
-        if (msgId == 0) {
+        if (ids == null || ids.isEmpty()) {
             r.msg = "missing msgId";
             return r;
         }
         try {
             Object contact = ref.neu(CONTACT, chatType, peerUid, "");
-            ArrayList<Long> ids = new ArrayList<>();
-            ids.add(msgId);
+            ArrayList<Long> list = new ArrayList<>(ids.size());
+            for (Long id : ids) if (id != null && id != 0) list.add(id);
+            if (list.isEmpty()) { r.msg = "missing msgId"; return r; }
             final Object[] holder = new Object[1];
             final int[] code = new int[]{-1};
             final String[] wording = new String[]{""};
@@ -2021,7 +2465,7 @@ public final class QQClient {
                 }
                 return null;
             });
-            ref.call(msgService, "getMsgsByMsgId", contact, ids, cb);
+            ref.call(msgService, "getMsgsByMsgId", contact, list, cb);
             if (!latch.await(15, TimeUnit.SECONDS)) {
                 r.timedOut = true;
                 r.msg = "getMsgsByMsgId timeout";
@@ -2031,7 +2475,7 @@ public final class QQClient {
             r.msg = wording[0] == null ? "" : wording[0];
             r.records = takeRecords(holder[0]);
         } catch (Throwable t) {
-            L.e("getMsgsByMsgId", t);
+            L.e("getMsgsByMsgIds", t);
             r.msg = String.valueOf(t);
         }
         return r;
@@ -2371,11 +2815,13 @@ public final class QQClient {
                         }
                         if (oldest != null) {
                             groupMemberCache.remove(oldest);
+                            groupMemberByUin.remove(oldest);
                             groupMemberFetchedAt.remove(oldest);
                             ownRoles.remove(oldest);
                         }
                     }
                     Map<String, Object> previous = groupMemberCache.put(groupCode, result);
+                    groupMemberByUin.put(groupCode, indexByUin(result));
                     groupMemberFetchedAt.put(groupCode, System.currentTimeMillis());
                     if (previous != null) compareRoles(groupCode, previous, result.values());
                     return result;
@@ -2402,10 +2848,23 @@ public final class QQClient {
             if (hit != null) return hit;
         }
         if (uin == 0) return null;
+        Map<Long, Object> byUin = groupMemberByUin.get(groupCode);
+        if (byUin != null) return byUin.get(uin);
         for (Object candidate : members.values()) {
             if (candidate != null && ref.getLong(candidate, "uin") == uin) return candidate;
         }
         return null;
+    }
+
+    /** 成员表按号码建索引；一次 O(n)，之后每条消息、每个 @ 都是 O(1)。 */
+    private Map<Long, Object> indexByUin(Map<String, Object> members) {
+        Map<Long, Object> index = new HashMap<>(Math.max(16, members.size() * 2));
+        for (Object member : members.values()) {
+            if (member == null) continue;
+            long uin = ref.getLong(member, "uin");
+            if (uin != 0) index.put(uin, member);
+        }
+        return index;
     }
 
     /** 成员表缓存里这个人的 uid：只读内存、不等内核；没有就是空串。 */
@@ -2496,6 +2955,7 @@ public final class QQClient {
             if (entry.getKey() != null && entry.getValue() != null) merged.put(String.valueOf(entry.getKey()), entry.getValue());
         }
         groupMemberCache.put(groupCode, merged);
+        groupMemberByUin.put(groupCode, indexByUin(merged));
         compareRoles(groupCode, members, changed.values());
     }
 

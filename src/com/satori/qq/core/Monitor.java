@@ -534,6 +534,7 @@ final class Monitor {
                 .put("qsec", EnvProbe.snapshot())
                 .put("stealth", Stealth.snapshot())
                 .put("inbound", inbound.stats())
+                .put("events", events.stats())
                 .put("outbound_guard_ok", true);
     }
 

@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
@@ -93,23 +94,33 @@ public final class WsConn {
     private void writeLoop() {
         try {
             while (true) {
-                Frame frame;
+                ArrayList<Frame> batch = new ArrayList<>();
+                int bytes = 0;
                 synchronized (outbox) {
                     while (!closed && outbox.isEmpty()) outbox.wait();
                     if (closed) return;
-                    frame = outbox.pollFirst();
+                    while (!outbox.isEmpty() && batch.size() < 256 && bytes < 512 * 1024) {
+                        Frame frame = outbox.pollFirst();
+                        if (frame == null) break;
+                        batch.add(frame);
+                        bytes += frame.payload.length + 10;
+                    }
                 }
-                if (frame == null) continue;
+                if (batch.isEmpty()) continue;
                 writeLock.lock();
                 try {
                     if (closed) return;
-                    writeFrame(frame.opcode, frame.payload);
+                    // 一次 flush 写出这一批：高流量群里的 100 条事件不再对应 100 次 write/flush
+                    // 系统调用，也避免每帧一个小包把本机回环打碎。
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream(Math.max(256, bytes));
+                    for (Frame frame : batch) writeFrame(buffer, frame.opcode, frame.payload);
+                    out.write(buffer.toByteArray());
                     out.flush();
                 } finally {
                     writeLock.unlock();
                 }
                 synchronized (outbox) {
-                    writtenFrames++;
+                    writtenFrames += batch.size();
                     outbox.notifyAll();
                 }
             }
@@ -171,21 +182,27 @@ public final class WsConn {
         try { socket.close(); } catch (Throwable ignore) {}
     }
 
-    private void writeFrame(int opcode, byte[] payload) throws Exception {
+    /** 把一帧写进目标流；调用方决定是逐帧 flush 还是攒一批一次写。 */
+    private static void writeFrame(ByteArrayOutputStream target, int opcode, byte[] payload) {
         int len = payload.length;
-        ByteArrayOutputStream h = new ByteArrayOutputStream(10);
-        h.write(0x80 | (opcode & 0x0F)); // FIN + opcode
+        target.write(0x80 | (opcode & 0x0F)); // FIN + opcode
         if (len < 126) {
-            h.write(len);
+            target.write(len);
         } else if (len < 65536) {
-            h.write(126);
-            h.write((len >>> 8) & 0xFF);
-            h.write(len & 0xFF);
+            target.write(126);
+            target.write((len >>> 8) & 0xFF);
+            target.write(len & 0xFF);
         } else {
-            h.write(127);
-            for (int i = 7; i >= 0; i--) h.write((int) (((long) len >>> (8 * i)) & 0xFF));
+            target.write(127);
+            for (int i = 7; i >= 0; i--) target.write((byte) (((long) len >>> (8 * i)) & 0xFF));
         }
-        out.write(h.toByteArray());
-        out.write(payload);
+        target.write(payload, 0, payload.length);
+    }
+
+    /** 协议层关闭帧要立刻落到连接上，不经过攒批。 */
+    private void writeFrame(int opcode, byte[] payload) throws Exception {
+        ByteArrayOutputStream one = new ByteArrayOutputStream(payload.length + 10);
+        writeFrame(one, opcode, payload);
+        out.write(one.toByteArray());
     }
 }

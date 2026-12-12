@@ -112,7 +112,7 @@ QQ 只能为当前登录号添加或撤销表态，因此 `reaction.delete` 传�
 | 群显示 | `title_display` / `honor_display` | 群头衔、群荣誉的显示开关；不带 `show` / `enable` 时只读当前状态，不写 |
 | 群消息 | `sign` / `essence` | 群打卡；设置或取消精华消息。`essence` 附带 `guild_id` 时，本进程没缓存过的旧消息也能由内核补取 |
 | 特殊消息 | `dice` / `rps` | 发送 QQ 原生骰子或猜拳（超级表情） |
-| 消息检索 | `message_search` / `message_context` | 在本进程见过的最近四千条消息里按关键词找（`keyword`，可选 `channel_id` / `user_id` / `before` / `after` / `limit` ≤ 50），按时间倒序；`message_context` 以一条消息为中心取同频道前后文（各 ≤ 40 条）。只读、不占出站额度；更早的记录用 `message.list` 按游标翻 |
+| 消息检索 | `message_search` / `message_context` | 默认走 QQ 本地全文索引，检索**整段聊天历史**（不是本进程见过的四千条）：`keyword`，可选 `channel_id` / `guild_id`、`user_id`、`before` / `after`（unix 秒）、`limit` ≤ 50、`mode`（`auto` / `kernel` / `local`）、`next`（翻页令牌）、`scan_chats`（全库时最多看多少个会话，≤256，默认 128）。不带 `channel_id` 时先做会话级检索，再只对真的命中的会话补消息；按时间倒序。`message_context` 以一条消息为中心取同频道前后文（各 ≤ 40 条），中心消息不在本地环时按 `msgSeq` 从内核历史取。只读、不占出站额度 |
 | 转发 | `message_forward` | 把已有消息原样转发到别的群或私聊：`message_id` 或 `message_ids[]`（同一来源，≤100），`target` 或 `targets[]`（群号或 `private:QQ号`，≤10），消息不在缓存里时加来源 `channel_id`。走 QQ「转发」菜单那条内核调用 `forwardMsg`，图片、文件、语音不重新上传；目标会话里是本号发的新消息，不显示「转发自」 |
 | 语音 | `voice_to_text` | QQ 自带的语音转文字（长按语音「转文字」）：`message_id`，可选 `channel_id`、`wait`（秒，默认 12，≤25）。回 `{text, cached}`；内核把识别结果写回那条消息，同一条再问直接读缓存 |
 | 申请 | `request_list` | 还没处理的好友申请、入群申请与群邀请，形状与推送的 `friend-request` / `guild-member-request` / `guild-request` 一样（`message.id` 就是 `*.approve` 要的 ID）。默认先让内核重拉一遍（`refresh:false` 只读缓存）。客户端重启、错过事件时用它补 |
@@ -120,6 +120,33 @@ QQ 只能为当前登录号添加或撤销表态，因此 `reaction.delete` 传�
 | 能力查询 | `capabilities` / `help` / `compat` | `capabilities` 与 satori-wx 共用一份口径（另见下面的能力目录与幂等信封）：`adapter`、`version`、`platform`、`standard_methods`（与 `login.features` 同源）、`unsupported`、`event_types`、`message_elements`（`message.create` 接受的元素）、`limits`（`upload_bytes`：`upload.create` 单个文件的字节上限，acumen 取片时按它收窄），再加本实现端的扩展动作清单（`actions`、`params`、`removed`）；`compat` 是内核接口面静态自检与运行时调用观测，QQ 升级后先跑它，`force=true` 强制重算 |
 | 状态查询 | `status` / `version` | 健康状态或版本 |
 | 维护 | `restart` / `clean_cache` | 退出 QQ 进程、立刻清理模块的临时文件（平时每小时自动收一次） |
+
+### 全库消息检索
+
+`POST /v1/internal/message_search` 与本进程的 `MsgStore` 无关：它调用 QQ 聊天记录搜索页同一条本地
+FTS（`IKernelSearchService.searchMsgWithKeywords` / `searchChatsWithKeywords`），覆盖 `nt_msg.db`
+里的整段历史，包括模块启动前、重启后和从未推送过的消息。
+
+```json
+{"keyword":"灵宠","channel_id":"194825405","limit":20}
+```
+
+- **指定会话**：`channel_id` 为群号或 `private:QQ号`。返回 `source=kernel_fts`、`scanned=1`、
+  `elapsed_ms` 与 `data`；每条含 `message_id`、`channel_id`、`user_id`、`time`、`message_seq`、
+  `text`、`sender{nickname,card}`。`has_more=true` 时把 `next` 原样带回来继续翻，翻页令牌
+  120 秒内有效；服务端只对内核 `searchMoreMsgWithKeywords` 续取，不重跑第一页。
+- **不指定会话**：先做一次会话级检索（`searchChatsWithKeywords`），拿到命中的会话摘要；
+  摘要里自带 `msgItem` 的直接用，没有消息样本的会话再各自补一页。`scan_chats` 只限制
+  兜底路径最多扫多少个会话，不会截断会话级检索的结果。`source=kernel_fts`，`partial=true`
+  表示有会话没在预算内返回。
+- **模式**：`auto`（默认）内核优先、失败/索引未就绪时用本进程四千条兜底；`kernel` 只用内核，
+  不可用回 503 `kernel_search_unavailable`；`local` 只搜本进程见过的消息（旧行为，便于诊断）。
+- **过滤**：`user_id`、`before` / `after` 在结果整形时过滤；内核分页继续按需拉取，指定会话时
+  不会因为第一页被过滤空而误报没有。全库模式下每个会话先取一页，极旧且被时间条件排除的
+  命中可能需要缩小 `channel_id` 或用 `next` 继续。
+- 多个空格分隔的词作为多个关键词交给内核；单个中文短语不切字。
+- `internal/search_probe` 是只读诊断口，原样返回内核摘要或消息条目（`chats:true` 看会话级、
+  `search_id` 看下一页），QQ 升级适配时用。
 
 ### 范围截图（离屏渲染）
 

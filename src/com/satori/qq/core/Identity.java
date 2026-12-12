@@ -59,8 +59,20 @@ final class Identity {
                 .put("features", features);
     }
 
+    /** 事件里重复出现的 login 每条约 200 字节；按账号昵称缓存，事件热路径不再每条约 JSON。 */
+    private volatile JSONObject slimCache;
+    private volatile String slimKey = "";
+
     JSONObject loginSlim() throws Exception {
-        return Protocol.eventLogin(LOGIN_SN, PLATFORM, Codec.user(selfUin(), qq.selfNick(), ""));
+        long uin = selfUin();
+        String nick = qq.selfNick();
+        String key = uin + "\u0000" + nick;
+        JSONObject cached = slimCache;
+        if (cached != null && key.equals(slimKey)) return cached;
+        JSONObject built = Protocol.eventLogin(LOGIN_SN, PLATFORM, Codec.user(uin, nick, ""));
+        slimCache = built;
+        slimKey = key;
+        return built;
     }
 
     /**

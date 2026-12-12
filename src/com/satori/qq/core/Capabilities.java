@@ -148,7 +148,7 @@ final class Capabilities {
             case "dice", "rps" -> "channel_id|guild_id";
             case "get_forward" -> "id 或 native:<父消息 ID>，可选 channel_id";
             case "chat_screenshot" -> "channel_id, start_message_id, end_message_id（含端点，最多 40 条）";
-            case "message_search" -> "keyword；可选 channel_id|guild_id、user_id、before/after（unix 秒）、limit（≤50）；搜本进程见过的最近四千条，按时间倒序";
+            case "message_search" -> "keyword；可选 channel_id|guild_id、user_id、before/after（unix 秒）、limit（≤50）、mode（auto/kernel/local）、next；默认走 QQ 本地全文索引（整段历史），按时间倒序";
             case "message_context" -> "message_id；可选 before/after（各 ≤40）；取同频道前后文";
             case "message_forward" -> "message_id 或 message_ids[]（同一来源）, target 或 targets[]（群号 / private:QQ号，≤10）, channel_id?（来源，消息不在缓存时用）";
             case "voice_to_text" -> "message_id, channel_id?, wait?（秒，默认 12）；返回 {text}";
@@ -165,7 +165,7 @@ final class Capabilities {
             case "essence" -> "加/撤群精华（需群主或管理员）";
             case "get_forward" -> "展开合并转发";
             case "chat_screenshot" -> "把一段群聊截成一张图";
-            case "message_search" -> "在本进程见过的消息里按关键词检索";
+            case "message_search" -> "按关键词检索 QQ 本地整段聊天历史；无 channel_id 时扫最近会话与全部群";
             case "message_context" -> "取某条消息同频道的前后几条";
             case "message_forward" -> "把已有消息原样转发到别的群或私聊（媒体不重传）";
             case "voice_to_text" -> "QQ 自带的语音转文字";
@@ -200,14 +200,14 @@ final class Capabilities {
     private static final List<String> CORE_READ = List.of(
             "get_forward", "reaction_summary", "title_display", "chat_screenshot",
             "message_search", "message_context", "voice_to_text", "request_list",
-            "status", "version", "capabilities", "compat", "stealth");
+            "search_probe", "status", "version", "capabilities", "compat", "stealth");
 
     /** 核心内部动作的完整名单；目录、`actions` 与 {@link #declares} 共用。 */
     private static final List<String> CORE_ACTIONS = List.of(
             "poke", "invite", "reaction_clear", "reaction_summary",
             "card", "special_title", "title_display", "honor_display", "sign", "essence",
             "dice", "rps", "get_forward", "chat_screenshot", "message_search", "message_context",
-            "message_forward", "voice_to_text", "request_list",
+            "message_forward", "voice_to_text", "request_list", "search_probe",
             "capabilities", "compat", "status", "version", "stealth", "clean_cache", "restart");
 
     static JSONObject build() throws Exception {
@@ -227,11 +227,12 @@ final class Capabilities {
                 .put("rps", "channel_id|guild_id")
                 .put("get_forward", "id 或 native:<父消息 ID>，可选 channel_id")
                 .put("chat_screenshot", "channel_id, start_message_id, end_message_id（含端点，最多 40 条；返回 PNG internal: 资源）")
-                .put("message_search", "keyword；可选 channel_id|guild_id、user_id、before/after（unix 秒）、limit（≤50）；搜本进程见过的最近四千条，按时间倒序")
+                .put("message_search", "keyword；可选 channel_id|guild_id、user_id、before/after（unix 秒）、limit（≤50）、mode（auto/kernel/local）、next；默认走 QQ 本地全文索引（整段历史），按时间倒序")
                 .put("message_context", "message_id；可选 before/after（各 ≤40）；取同频道前后文")
                 .put("message_forward", "message_id 或 message_ids[]（同一来源）, target 或 targets[]（群号 / private:QQ号，≤10）, channel_id?（来源，消息不在缓存时用）")
                 .put("voice_to_text", "message_id, channel_id?, wait?（秒，默认 12）；返回 {text}")
                 .put("request_list", "refresh?（默认 true）；返回 {data:[未处理的 friend-request / guild-member-request / guild-request 事件]}")
+                .put("search_probe", "keyword, chat_type?, peer_uid?, page_limit, search_fields?, search_id?；诊断本地 FTS 原始回包")
                 .put("compat", "force?")
                 .put("stealth", "无参数；返回 maps / threads / env / files / native 五段");
         JSONArray reads = new JSONArray(CORE_READ);

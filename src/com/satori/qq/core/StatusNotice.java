@@ -16,7 +16,10 @@ import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import com.satori.qq.L;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 知弦的常驻状态通知：在 QQ 自己的进程里、用 QQ 自己的 Context 与通知权限发布，模块不声明
@@ -69,7 +72,8 @@ public final class StatusNotice {
     private volatile String activeChannel = CHANNEL_ID;
     private volatile boolean active;
     private volatile boolean foreground;
-    private int resumed;
+    /** Activities currently resumed, by identity: a destroyed activity must not keep the app "foreground". */
+    private final Set<Activity> resumed = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean legacyCleaned;
     private boolean watchScheduled;
 
@@ -473,23 +477,31 @@ public final class StatusNotice {
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
         @Override public void onActivityStarted(Activity activity) {}
         @Override public void onActivityResumed(Activity activity) {
-            resumed++;
-            foreground = true;
-            startWatch();
+            resumed.add(activity);
+            updateForeground();
             reassertSoon();
         }
         @Override public void onActivityPaused(Activity activity) {
-            if (resumed > 0) resumed--;
-            if (resumed == 0) {
-                foreground = false;
-                stopWatch();
-            }
+            resumed.remove(activity);
+            updateForeground();
         }
         @Override public void onActivityStopped(Activity activity) {}
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
-        @Override public void onActivityDestroyed(Activity activity) {}
+        @Override public void onActivityDestroyed(Activity activity) {
+            // QQ destroys its splash activity without an onPause in some launches; without this the
+            // app would stay "foreground" forever and the 200 ms watchdog would keep polling.
+            resumed.remove(activity);
+            updateForeground();
+        }
         @Override public void onActivityPostResumed(Activity activity) {
             reassertSoon();
+        }
+
+        private void updateForeground() {
+            boolean now = !resumed.isEmpty();
+            if (now == foreground) return;
+            foreground = now;
+            if (now) startWatch(); else stopWatch();
         }
     }
 

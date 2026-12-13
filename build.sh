@@ -81,12 +81,16 @@ cat > $MODULE/service.sh <<'EOF'
 #!/system/bin/sh
 # KernelSU / ReSukiSU service：开机恢复 qqguard 状态（独立 watchdog，root 运行）。
 MODDIR=${0%/*}
-GUARD=/data/adb/satori-qq/qqguard.sh
-mkdir -p /data/adb/satori-qq
-cp -f "$MODDIR/qqguard.sh" "$GUARD" 2>/dev/null
-chmod 0755 "$GUARD" 2>/dev/null
-[ -x "$GUARD" ] || exit 0
-setsid "$GUARD" boot </dev/null >>/data/adb/satori-qq/boot-guard.log 2>&1 &
+DIR=/data/adb/satori-qq
+GUARD=$DIR/qqguard.sh
+umask 077
+mkdir -p "$DIR" || exit 1
+TMP=$(mktemp "$DIR/.guard-XXXXXX") || exit 1
+if ! cp "$MODDIR/qqguard.sh" "$TMP" || ! chmod 0700 "$TMP" || ! mv -f "$TMP" "$GUARD"; then
+    rm -f "$TMP"
+    exit 1
+fi
+/system/bin/sh "$GUARD" boot </dev/null >/dev/null 2>&1 &
 EOF
 cat > $MODULE/action.sh <<'EOF'
 #!/system/bin/sh

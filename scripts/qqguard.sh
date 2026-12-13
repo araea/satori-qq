@@ -42,12 +42,17 @@ SELF=$(readlink -f "$0" 2>/dev/null || echo "$0")
 # ---- 路径与默认值 ---------------------------------------------------------
 DIR=${QQGUARD_DIR:-/data/adb/satori-qq}
 CONF=${QQGUARD_CONF:-$DIR/guard.conf}
+# shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
 
 PKG=${QQGUARD_PKG:-com.tencent.mobileqq}
 # 端口跟着模块管理页写的 config.json 走（它是 JSON，这里只取 "port" 一个数字）。
-CFG_PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /data/adb/modules/satori_qq/config.json 2>/dev/null | head -n 1)
-PORT=${QQGUARD_PORT:-${CFG_PORT:-3001}}
+refresh_port() {
+    local p
+    p=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /data/adb/modules/satori_qq/config.json 2>/dev/null | head -n 1)
+    PORT=${QQGUARD_PORT:-${p:-3001}}
+}
+refresh_port
 INTERVAL=${QQGUARD_INTERVAL:-30}
 MIN_GAP=${QQGUARD_MIN_GAP:-120}
 MAX_RESTARTS=${QQGUARD_MAX_RESTARTS:-4}
@@ -67,7 +72,7 @@ RESPECT_FORCE_STOP=${QQGUARD_RESPECT_FORCE_STOP:-1}
 OEM=${QQGUARD_OEM:-0}
 PING_HOST=${QQGUARD_PING_HOST:-223.5.5.5}
 MAX_LOG_BYTES=${QQGUARD_MAX_LOG_BYTES:-2000000}
-# 系统 sleep：显式走外部二进制，别落到 mksh 的 sleep 内建上（内建在收到 TERM 后可能卡住）。
+# 启动与故障退避使用系统 sleep，常态分片在 shell 内等待。
 SLEEP=${QQGUARD_SLEEP:-/system/bin/sleep}
 
 CGROUP_APPS=${QQGUARD_CGROUP_APPS:-/sys/fs/cgroup/apps}
@@ -76,7 +81,8 @@ PIDFILE=$DIR/guard.pid
 LOG=$DIR/guard.log
 RESTARTS=$DIR/guard.restarts
 LOCKDIR=$DIR/guard.lock
-VERSION=1
+VERSION=2
+umask 077
 
 # ---- 基础工具 -------------------------------------------------------------
 log() {
@@ -90,20 +96,40 @@ log() {
     fi
 }
 
-nap() {  # 小睡分片，期间能及时看到 PAUSED
-    local left=${1:-1} step=5
-    [ "$left" -lt "$step" ] && step=$left
-    while [ "$left" -gt 0 ]; do
-        [ "$(cur_mode)" = "ARMED" ] || return 1
-        "$SLEEP" "$step" 2>/dev/null || return 1
-        fast_thaw
-        left=$((left - step))
-        [ "$left" -lt "$step" ] && [ "$left" -gt 0 ] && step=$left
-    done
-    return 0
+# mksh 在无数据的私有管道上等定时器，打开后即解除文件名。
+# 不支持 FIFO 或内建超时时保留系统 sleep，避免出错空转。
+prepare_wait() {
+    local pipe=$DIR/.timer.$$
+    [ -n "${KSH_VERSION:-}" ] && [ "$SLEEP" = /system/bin/sleep ] || return 0
+    mkfifo -m 600 "$pipe" 2>/dev/null || return 0
+    exec 8<> "$pipe"
+    rm -f "$pipe"
+    timer_ready=1
 }
 
-now() { date +%s; }
+wait_slice() {
+    local before=$SECONDS
+    if [ "${timer_ready:-0}" = 1 ]; then
+        read -r -t "$1" _ <&8 || :
+        [ $((SECONDS - before)) -ge $(($1 - 1)) ] && [ "$SECONDS" != "$before" ] && return 0
+        timer_ready=0
+    fi
+    "$SLEEP" "$1" 2>/dev/null
+}
+
+nap() {
+    local left=$1 step
+    while [ "$left" -gt 0 ]; do
+        step=5
+        [ "$left" -lt "$step" ] && step=$left
+        wait_slice "$step" || return 1
+        armed || return 1
+        fast_thaw
+        left=$((left - step))
+    done
+}
+
+now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME%.*}"; else date +%s; fi; }
 is_num() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 lock() {
@@ -124,16 +150,49 @@ mkdir -p "$DIR" 2>/dev/null
 chmod 0700 "$DIR" 2>/dev/null
 
 state_get() {
+    local key value
     [ -r "$STATE" ] || return 0
-    awk -F= -v k="$1" '$1 == k { v = $2 } END { print v }' "$STATE" 2>/dev/null
+    while IFS='=' read -r key value; do
+        if [ "$key" = "$1" ]; then echo "$value"; return 0; fi
+    done < "$STATE"
+    return 0
+}
+
+armed() {
+    local line
+    while IFS= read -r line; do
+        case $line in MODE=ARMED) return 0 ;; MODE=*) return 1 ;; esac
+    done < "$STATE"
+    return 1
 }
 
 state_set() {
+    local tmp="$STATE.$$.tmp" line
     [ -f "$STATE" ] || : > "$STATE"
-    local tmp="$STATE.tmp"
-    { grep -v "^$1=" "$STATE" 2>/dev/null; printf '%s=%s\n' "$1" "$2"; } > "$tmp" 2>/dev/null \
-        && mv "$tmp" "$STATE" 2>/dev/null
-    chmod 0600 "$STATE" 2>/dev/null
+    {
+        while IFS= read -r line; do
+            case "$line" in "$1="*) ;; *) echo "$line" ;; esac
+        done < "$STATE"
+        echo "$1=$2"
+    } > "$tmp" && mv -f "$tmp" "$STATE"
+}
+
+# 内存保留每次成功的时刻。首次上线、掉线和每五分钟才更新持久化快照。
+# 更新与用户暂停串行，避免旧的 ARMED 覆盖 PAUSED。
+note_online() {
+    local ts
+    if [ "$1" = true ]; then
+        ts=${EPOCHREALTIME:-}
+        ts=${ts%.*}
+        [ -n "$ts" ] || ts=$(now)
+        last_good=$ts
+        if [ "$ts" -ge "${last_saved:-0}" ] && [ $((ts - ${last_saved:-0})) -lt 300 ]; then return 0; fi
+    else
+        [ "${last_good:-0}" -gt 0 ] && [ "$last_good" != "${last_saved:-0}" ] || return 0
+    fi
+    lock
+    if armed && state_set LAST_ONLINE "$last_good"; then last_saved=$last_good; fi
+    unlock
 }
 
 state_init() {
@@ -149,8 +208,8 @@ state_init() {
     state_set LAST_ONLINE 0
 }
 
-num() { local v; v=$(state_get "$1"); is_num "$v" || v=0; printf '%s' "$v"; }
-cur_mode() { local m; m=$(state_get MODE); [ -z "$m" ] && m=PAUSED; printf '%s' "$m"; }
+num() { local v; v=$(state_get "$1"); is_num "$v" || v=0; echo "$v"; }
+cur_mode() { local m; m=$(state_get MODE); [ -z "$m" ] && m=PAUSED; echo "$m"; }
 
 set_mode() {  # set_mode ARMED|PAUSED <reason>
     state_set MODE "$1"
@@ -163,13 +222,22 @@ set_mode() {  # set_mode ARMED|PAUSED <reason>
     fi
 }
 
-daemon_pid() { [ -r "$PIDFILE" ] && cat "$PIDFILE" 2>/dev/null; }
-
-daemon_running() {
+daemon_pid() {
     local p
-    p=$(daemon_pid)
-    [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+    read -r p 2>/dev/null < "$PIDFILE" && is_num "$p" && [ "$p" -gt 1 ] && echo "$p"
 }
+
+# PID 在重启后可能被分给别的进程。只接受同一守护脚本的对应子命令。
+guard_process() {
+    local p=$1 cmd path action
+    is_num "$p" && [ "$p" -gt 1 ] || return 1
+    {
+        IFS= read -r -d '' cmd && IFS= read -r -d '' path && IFS= read -r -d '' action
+    } 2>/dev/null < "/proc/$p/cmdline" || return 1
+    [ "${cmd##*/}" = sh ] && [ "$path" = "$SELF" ] && [ "$action" = "$2" ]
+}
+
+daemon_running() { guard_process "$(daemon_pid)" run; }
 
 # ---- QQ 进程与系统状态 ----------------------------------------------------
 qq_main_pids() { pgrep -f "^$PKG$" 2>/dev/null; }
@@ -188,22 +256,32 @@ device_online() {
 
 # 被冻住的判据：AOSP 按 pid 冻（pid_*/cgroup.freeze=1），ColorOS 的 OplusHansManager 按 uid 冻
 # （uid_*/cgroup.freeze=1）；wchan=do_freezer_trap 是最后一道旁证。
-qq_frozen() {  # qq_frozen <pid> <uid>
-    local pid=$1 uid=$2 d
-    case "$uid" in
-        ''|*[!0-9]*) : ;;
-        *)
-            if [ -r "$CGROUP_APPS/uid_$uid/cgroup.freeze" ] \
-                && [ "$(cat "$CGROUP_APPS/uid_$uid/cgroup.freeze" 2>/dev/null)" = "1" ]; then
-                return 0
-            fi
-            for d in "$CGROUP_APPS/uid_$uid"/pid_*; do
-                [ -r "$d/cgroup.freeze" ] || continue
-                [ "$(cat "$d/cgroup.freeze" 2>/dev/null)" = "1" ] && return 0
-            done
-            ;;
-    esac
-    [ -n "$pid" ] && [ "$(cat "/proc/$pid/wchan" 2>/dev/null)" = "do_freezer_trap" ]
+frozen_now() {
+    local uid=$1 v d
+    is_num "$uid" || return 1
+    for d in "$CGROUP_APPS/uid_$uid" "$CGROUP_APPS/uid_$uid"/pid_*; do
+        [ -r "$d/cgroup.freeze" ] || continue
+        read -r v 2>/dev/null < "$d/cgroup.freeze"
+        [ "$v" = 1 ] && return 0
+    done
+    return 1
+}
+
+qq_frozen() {
+    local v=""
+    frozen_now "$2" && return 0
+    [ -n "$1" ] || return 1
+    read -r v 2>/dev/null < "/proc/$1/wchan"
+    [ "$v" = do_freezer_trap ]
+}
+
+# 用完整的 argv[0] 复核进程，只有宿主更替才重查进程表与 UID。
+refresh_host() {
+    local name
+    if [ -n "${host_pid:-}" ] && IFS= read -r -d '' name 2>/dev/null < "/proc/$host_pid/cmdline" &&
+            [ "$name" = "$PKG" ] && [ -n "${host_uid:-}" ]; then return 0; fi
+    host_pid=$(qq_main_pids | head -1)
+    host_uid=$(qq_uid)
 }
 
 # 精确解冻：写 QQ 自己的 freezer cgroup 置 0。不拉起、不重启、不动前台、不打断用户。
@@ -224,21 +302,18 @@ thaw_qq() {  # thaw_qq <uid> <为什么>
     return 0
 }
 
-# Heavy health/login checks retain their 30s cadence and restart budgets. Between them,
-# only inspect QQ's cgroup files every 5s: a 60s thaw cooldown exceeds ambient freshness.
+# 30 秒健康检查之间每 5 秒读一次 QQ 的冻结状态。
 fast_thaw() {
-    local uid
-    [ "$(cur_mode)" = "ARMED" ] || return 0
+    local uid=${host_uid:-}
+    [ -n "$uid" ] || uid=$(qq_uid)
+    frozen_now "$uid" && armed || return 0
     [ $(( $(now) - ${last_thaw:-0} )) -ge "$THAW_COOLDOWN" ] || return 0
-    uid=$(qq_uid)
-    if qq_frozen "" "$uid"; then
-        last_thaw=$(now)
-        thaw_qq "$uid" "fast cgroup check"
-    fi
+    last_thaw=$(now)
+    thaw_qq "$uid" "fast cgroup check"
 }
 
 # ---- /healthz 探针 --------------------------------------------------------
-healthz() { curl -s --max-time 6 --noproxy '*' "http://127.0.0.1:$PORT/healthz" 2>/dev/null; }
+healthz() { curl -fsS --max-time 6 --noproxy '*' "http://127.0.0.1:$PORT/healthz" 2>/dev/null; }
 field() { printf '%s' "$1" | grep -o "\"$2\":[^,}]*" | head -1 | cut -d: -f2- | tr -d '"'; }
 
 # ---- 系统配置应用 ---------------------------------------------------------
@@ -345,6 +420,8 @@ can_restart() {
 # ---- 拉起 / 暂停 ----------------------------------------------------------
 start_qq() {  # start_qq <原因> [force]
     local why=$1 force=${2:-}
+    armed || return 0
+    if [ "$RESPECT_FORCE_STOP" = 1 ] && qq_user_stopped; then do_pause user-force-stop; return; fi
     if [ "$force" = "force" ]; then
         log "restart: $why（强停后拉起）"
         am force-stop "$PKG" >/dev/null 2>&1
@@ -352,10 +429,14 @@ start_qq() {  # start_qq <原因> [force]
     else
         log "restart: $why"
     fi
+    armed || return 0
     monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    lock
     record_restart
     state_set LAST_RESTART "$(now)"
     state_set CONSEC_FAIL "$(( $(num CONSEC_FAIL) + 1 ))"
+    need_reset=1
+    unlock
     "$SLEEP" 8 2>/dev/null
     if [ -z "$(qq_main_pids)" ]; then
         log "restart: 拉起 8 秒后还没看到主进程，交给下一轮判据"
@@ -372,10 +453,10 @@ do_pause() {  # do_pause <reason>
     p=$(daemon_pid)
     unlock
     log "pause: 转入 PAUSED（原因：$1）"
-    if [ -n "$p" ] && [ "$p" != "$$" ] && kill -0 "$p" 2>/dev/null; then
+    if [ "$p" != "$$" ] && guard_process "$p" run; then
         kill "$p" 2>/dev/null
         "$SLEEP" 2 2>/dev/null
-        kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null
+        guard_process "$p" run && kill -9 "$p" 2>/dev/null
     fi
     [ "$p" != "$$" ] && rm -f "$PIDFILE" 2>/dev/null
     return 0
@@ -389,6 +470,7 @@ run() {
         log "watchdog: 已在运行 pid=$(daemon_pid)，本次不重复启动"
         return 0
     fi
+    if ! armed; then unlock; return 0; fi
     echo $$ > "$PIDFILE"
     chmod 0600 "$PIDFILE" 2>/dev/null
     unlock
@@ -398,8 +480,10 @@ run() {
     unresponsive=0
     offline=0
     last_thaw=0
+    need_reset=$(num CONSEC_FAIL)
+    prepare_wait
     while :; do
-        [ "$(cur_mode)" = "ARMED" ] || { log "watchdog: MODE=$(cur_mode)，退出"; break; }
+        armed || { log "watchdog: MODE=$(cur_mode)，退出"; break; }
         tick
         nap "$INTERVAL" || break
     done
@@ -408,17 +492,20 @@ run() {
 }
 
 tick() {
-    local pids pid uid hz online lr lo
-    pids=$(qq_main_pids)
+    local pid uid hz online lr lo old_port
+    refresh_host
+    pid=$host_pid
+    uid=$host_uid
 
     # 用户在系统设置里强停：默认尊重并转入 PAUSED，绝不跟用户抢。
-    if [ "$RESPECT_FORCE_STOP" = "1" ] && qq_user_stopped; then
+    if [ -z "$pid" ] && [ "$RESPECT_FORCE_STOP" = "1" ] && qq_user_stopped; then
         do_pause "user-force-stop"
         return
     fi
 
     # 1) 进程不在 —— 崩溃或被系统回收
-    if [ -z "$pids" ]; then
+    if [ -z "$pid" ]; then
+        note_online false
         unresponsive=0
         offline=0
         lr=$(last_restart)
@@ -443,14 +530,33 @@ tick() {
         return
     fi
 
-    pid=$(printf '%s\n' "$pids" | head -1)
-    uid=$(qq_uid)
-
-    # 2) Don't spend the HTTP timeout waiting on a process we already know is frozen.
+    # 2) 先解冻再探测，避免白等 HTTP 超时。
     fast_thaw
-    hz=$(healthz)
-    online=$(field "$hz" online)
-    [ "$online" = "true" ] && state_set LAST_ONLINE "$(now)"
+    if ! command -v curl >/dev/null; then
+        [ "${probe_missing:-0}" = 1 ] || log "skip: 缺少 curl，不据此重启"
+        probe_missing=1
+        return
+    fi
+    probe_missing=0
+    local rc=0
+    hz=$(healthz) || rc=$?
+    if [ "$rc" != 0 ]; then
+        # 管理页改端口并重启后，原来的连接失败就立刻重新解析。
+        old_port=$PORT
+        refresh_port
+        hz=''
+        if [ "$PORT" != "$old_port" ]; then rc=0; hz=$(healthz) || rc=$?; fi
+        if [ "$rc" = 22 ]; then
+            [ "${probe_rejected:-0}" = 1 ] || log "skip: /healthz 被拒绝，请检查模块配置"
+            probe_rejected=1
+            unresponsive=0 offline=0
+            note_online false
+            return
+        fi
+    fi
+    probe_rejected=0
+    case "$hz" in *'"online":true,'*|*'"online":true}'*) online=true ;; *) online=false ;; esac
+    note_online "$online"
 
     # 3) 进程在但被冻住：只解冻，不因为冻结就强杀重启；同一冷却期内不重复写。
     if qq_frozen "$pid" "$uid"; then
@@ -462,10 +568,11 @@ tick() {
     fi
 
     # 4) 稳定够久：重置连续失败与退避
-    lr=$(last_restart)
-    if [ "$lr" -gt 0 ] && [ $(( $(now) - lr )) -gt "$STABLE_WINDOW" ] \
-            && [ "$(num CONSEC_FAIL)" != "0" ]; then
-        state_set CONSEC_FAIL 0
+    if [ "${need_reset:-0}" -gt 0 ] && lr=$(last_restart) && [ "$lr" -gt 0 ] &&
+            [ $(( $(now) - lr )) -gt "$STABLE_WINDOW" ] && [ "$online" = true ]; then
+        lock
+        state_set CONSEC_FAIL 0 && need_reset=0
+        unlock
         log "recover: 已稳定运行超过 ${STABLE_WINDOW}s，重置连续失败与退避"
     fi
 
@@ -539,6 +646,7 @@ print_status_json() {
     restarts=$(restart_history | grep -c . 2>/dev/null | tr -d ' '); is_num "$restarts" || restarts=0
     backoff=$(compute_backoff)
     lr=$(last_restart); lo=$(num LAST_ONLINE)
+    [ "$online" = true ] && lo=$(now)
     printf '{"mode":"%s","version":%s,"running":%s,"pid":%s,"since":%s,"reason":"%s",' \
         "$mode" "$VERSION" "$running" "${p:-0}" "$since" "$(sanitize "$reason")"
     printf '"qq_alive":%s,"qq_pid":%s,"qq_frozen":%s,"online":%s,' \
@@ -559,7 +667,7 @@ print_status() {
     restarts=$(restart_history | grep -c . 2>/dev/null | tr -d ' '); is_num "$restarts" || restarts=0
     backoff=$(compute_backoff); lr=$(last_restart)
     dead=""
-    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then dead=" 已死"; fi
+    if [ -n "$p" ] && ! daemon_running; then dead=" 已死"; fi
     echo "qqguard: $mode  (daemon pid ${p:-none}${dead})"
     echo "  原因      $(state_get REASON)  ·  自 epoch $(num SINCE)"
     echo "  累计      ARMED $(num ARMS) 次 / PAUSED $(num PAUSES) 次"
@@ -632,6 +740,8 @@ cmd_boot() {
     while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "$n" -lt 120 ]; do
         "$SLEEP" 5 2>/dev/null; n=$((n + 1))
     done
+    # 等首次解锁。加密目录未挂载时启动宿主只会消耗重试预算。
+    while [ "$(getprop sys.user.0.ce_available 2>/dev/null)" = false ]; do "$SLEEP" 10; done
     "$SLEEP" 15 2>/dev/null
     state_init
     m=$(cur_mode)

@@ -57,6 +57,12 @@ HTTP 请求带 `Authorization: Bearer <token>`。缺失令牌返回 401，令牌
 - 常驻通知是低重要性、无声、不可手动清除的条目。部分 ColorOS 机型开启了「隐藏静默通知图标」后，状态栏不显示图标，但通知中心里仍能看到它。
 - 写操作没有开关，成功表示已交给 QQ 派发，不代表投递确认。
 
+## 检查后台状态
+
+在 root shell 运行 `sh /data/adb/satori-qq/qqguard.sh status --json`。用 `running` 判断看守是否在运行，`online` 表示本次探测到的QQ登录状态。正常在线期间，持久化的最后在线时间最多间隔约 5 分钟刷新一次。
+
+看守默认每 30 秒探测一次登录，每 5 秒检查冻结状态。使用同一脚本的 `pause` 暂停看守，`start` 恢复。保持在线会增加耗电。系统回收进程、网络切换和账号掉线仍可能中断服务。
+
 ## 链接
 
 - [Satori v1 接口](docs/SATORI_SUPPORT.md)

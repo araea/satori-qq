@@ -2,11 +2,11 @@ package com.satori.qq.core;
 
 import com.satori.qq.Cfg;
 import com.satori.qq.qq.QQClient;
-import com.satori.qq.qq.WakeLockCtl;
 import org.json.JSONObject;
 
 /**
- * 所有写动作的必经之路：等内核稳定、过限频与熔断、占着唤醒锁把活干完，再把结果记回熔断器。
+ * 所有写动作的必经之路：等内核稳定、过限频与熔断、确认账号没换，再把结果记回熔断器。
+ * 唤醒锁由 Monitor 自动持有，与单次写动作无关。
  * 读动作不经过这里，媒体上传期间状态与查询照常响应。
  */
 final class OutboundGate {
@@ -22,7 +22,6 @@ final class OutboundGate {
     /** 本线程正在代表哪个账号发送：发送途中账号换了就中止，别把消息发到另一个号上。 */
     private final ThreadLocal<Long> account = new ThreadLocal<>();
     private volatile long onlineSinceMs;
-    private volatile WakeLockCtl wakeLock;
 
     OutboundGate(Cfg cfg, QQClient qq, Identity identity) {
         this.cfg = cfg;
@@ -36,10 +35,6 @@ final class OutboundGate {
     long onlineSinceMs() { return onlineSinceMs; }
 
     void onlineSince(long epochMs) { onlineSinceMs = epochMs; }
-
-    WakeLockCtl wakeLock() { return wakeLock; }
-
-    void wakeLock(WakeLockCtl lock) { wakeLock = lock; }
 
     JSONObject stats() { return guard.stats(); }
 
@@ -66,10 +61,6 @@ final class OutboundGate {
         OutboundGuard.Lease lease = null;
         boolean ok = false;
         boolean kernelNeutral = false;
-        WakeLockCtl held = wakeLock;
-        // QQ's kernel uploads media inline while sendMsg runs; on a locked screen a parked CPU
-        // and Wi-Fi radio make that transfer fail while plain text still rides the live socket.
-        if (held != null) held.begin();
         try {
             ensureReady();
             try {
@@ -92,7 +83,6 @@ final class OutboundGate {
                 else lease.complete(ok);
             }
             account.remove();
-            if (held != null) held.end();
         }
     }
 }

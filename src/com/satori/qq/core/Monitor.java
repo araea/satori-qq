@@ -39,6 +39,8 @@ final class Monitor {
     private final Runnable clearAccountState;
     private volatile HttpServer server;
     private volatile StatusNotice notice;
+    /** 自动持有的 CPU / Wi-Fi 唤醒锁；Monitor 是它唯一的申请者。 */
+    private volatile WakeLockCtl wakeLock;
     /** True while the master switch is on and the listener/status loop are supposed to run. */
     private volatile boolean serving;
     /** Bumped on every on/off transition so a loop from the previous generation exits. */
@@ -105,6 +107,13 @@ final class Monitor {
         serving = true;
         final long gen = ++generation;
         Keepalive.setEnabled(true);
+        // 先拿锁再开端口：客户端可能在第一拍状态循环之前就发来请求。
+        try {
+            WakeLockCtl wake = wakeLock();
+            if (wake != null) wake.hold(true);
+        } catch (Throwable t) {
+            L.e("wake lock init", t);
+        }
         HttpServer s = server;
         if (s != null) s.start();
         Workers.start(Workers.STATUS_MONITOR, () -> loop(gen));
@@ -118,7 +127,7 @@ final class Monitor {
         Keepalive.setEnabled(false);
         StatusNotice n = notice;
         if (n != null) n.cancel();
-        WakeLockCtl w = gate.wakeLock();
+        WakeLockCtl w = wakeLock;
         if (w != null) w.off();
         try {
             qq.sustainKernel(false);
@@ -214,12 +223,12 @@ final class Monitor {
             try {
                 Thread.sleep(1000);
                 if (!serving || gen != generation) return;
+                boolean online = qq.isOnline();
                 try {
-                    refreshNotice();
+                    refreshNotice(online);
                 } catch (Throwable t) {
                     L.e("notice tick", t);
                 }
-                boolean online = qq.isOnline();
                 qq.sustainKernel(cfg.kernelForeground && online && events.hasClients());
                 long now = System.currentTimeMillis();
                 if (online != previous) {
@@ -330,18 +339,14 @@ final class Monitor {
      * helpers are created lazily: at hub start QQ's Application (and thus its Context) is not
      * ready yet, so we keep retrying each monitor tick until it is.
      */
-    private void refreshNotice() {
+    private void refreshNotice(boolean online) {
         if (!serving) return;
-        WakeLockCtl wake = null;
+        // 唤醒锁不依赖通知是否可见：模块开启、服务在跑，就自动持有；关闭时 enterStandby 释放。
         try {
-            if (cfg.wakeLockControl || cfg.wifiSustain) wake = wakeLock();
+            WakeLockCtl wake = wakeLock();
+            if (wake != null) wake.hold(true);
         } catch (Throwable t) {
-            L.e("wake lock init", t);
-        }
-        if (!cfg.statusNotification) {
-            // Keepalive is independent of whether a notification is requested.
-            driveWifiSustain(qq.isOnline(), listening());
-            return;
+            L.e("wake lock", t);
         }
         StatusNotice n = notice;
         if (n == null || !n.available()) {
@@ -351,12 +356,8 @@ final class Monitor {
             if (!created.available()) return;
             notice = n = created;
         }
-        // wifi_sustain alone needs the controller, not the notification button.
-        n.setWake(cfg.wakeLockControl ? wake : null);
-        boolean online = false;
         String uin = "", nick = "";
         try {
-            online = qq.isOnline();
             if (online) {
                 uin = qq.selfUin();
                 nick = qq.selfNick();
@@ -364,35 +365,27 @@ final class Monitor {
         } catch (Throwable t) {
             L.e("notice: QQ account not ready", t);
         }
-        boolean listening = listening();
         try {
-            n.update(online, listening, uin, nick, cfg.port, connections(), gate.onlineSinceMs());
+            n.update(online, listening(), uin, nick, cfg.port, connections(), gate.onlineSinceMs());
         } catch (Throwable t) {
             L.e("status notice refresh", t);
         }
-        try {
-            driveWifiSustain(online, listening);
-        } catch (Throwable t) {
-            L.e("wifi sustain tick", t);
-        }
     }
 
-    /** Create the wake-lock controller on first use. Acquires the lock itself when wake_lock_auto. */
+    /** Create the wake-lock controller on first use; it is held for as long as the module serves. */
     private WakeLockCtl wakeLock() {
-        WakeLockCtl lock = gate.wakeLock();
+        WakeLockCtl lock = wakeLock;
         if (lock != null) return lock;
         Context ctx = qq.appContext();
         if (ctx == null) return null;
-        lock = new WakeLockCtl(ctx, cfg.wakeLockAuto, this::refreshNotice);
-        gate.wakeLock(lock);
+        synchronized (this) {
+            lock = wakeLock;
+            if (lock == null) {
+                lock = new WakeLockCtl(ctx);
+                wakeLock = lock;
+            }
+        }
         return lock;
-    }
-
-    /** Keep the radio out of screen-off power save while a client is actually attached to us. */
-    private void driveWifiSustain(boolean online, boolean listening) {
-        WakeLockCtl lock = gate.wakeLock();
-        if (lock == null) return;
-        lock.sustainWifi(cfg.wifiSustain && online && listening && connections() > 0);
     }
 
     /** 过 {@code delayMs} 毫秒后退出 QQ 进程（重新打开 QQ 服务就回来）；退出前先撤掉常驻通知，别留一条过期的「运行中」。 */
@@ -498,7 +491,6 @@ final class Monitor {
 
     private String noticeDiag() {
         if (!cfg.enabled) return "off";
-        if (!cfg.statusNotification) return "off";
         StatusNotice n = notice;
         if (n == null) return "pending-context";
         try {
@@ -509,8 +501,8 @@ final class Monitor {
     }
 
     private String wakeLockDiag() {
-        if (!cfg.wakeLockControl && !cfg.wifiSustain) return "off";
-        WakeLockCtl lock = gate.wakeLock();
+        if (!cfg.enabled) return "off";
+        WakeLockCtl lock = wakeLock;
         if (lock == null) return "pending-context";
         try {
             return lock.diag();

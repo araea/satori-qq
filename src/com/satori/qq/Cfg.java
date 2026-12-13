@@ -17,17 +17,8 @@ public final class Cfg {
     /** Master switch. Off means no listener, no resident notification, no wake locks and no
      *  in-process keepalive — the module is present but behaves as if it were not installed. */
     public volatile boolean enabled = true;
-    /** Post a resident status notification (in QQ's notification shade) while the service runs. */
-    public volatile boolean statusNotification = true;
-    /** One-time cooperative request for Doze battery-optimization exemption (system dialog). */
-    public volatile boolean requestBatteryExemption = true;
-    /** Termux-style acquire/release wake-lock toggle on the resident notification (opt-in per tap). */
-    public volatile boolean wakeLockControl = true;
-    /** Take the wake-lock hold automatically at startup instead of waiting for the first tap. */
-    public volatile boolean wakeLockAuto = true;
-    /** Hold a high-performance Wi-Fi lock while a Satori client is attached, so screen-off power
-     *  save cannot park the radio under an outbound upload or delay inbound events. */
-    public volatile boolean wifiSustain = true;
+    // 常驻通知与唤醒锁不再有开关：模块开启时自动发布通知、自动持有 CPU / Wi-Fi 锁，
+    // 模块关闭时一起撤销。这与知言（satori-wx）的行为一致，也避免「通知开着但服务实际没醒」。
     /** Keep QQ's internal event/transfer scheduler active while an authenticated bot is attached. */
     public volatile boolean kernelForeground = true;
     public volatile boolean verboseLogs = false; // verbose logcat/Xposed logs are observable; opt in for debugging
@@ -115,11 +106,6 @@ public final class Cfg {
         c.heartbeat = o.optBoolean("heartbeat", c.heartbeat);
         c.heartbeatMs = o.optInt("heartbeat_ms", c.heartbeatMs);
         c.enabled = o.optBoolean("enabled", c.enabled);
-        c.statusNotification = o.optBoolean("status_notification", c.statusNotification);
-        c.requestBatteryExemption = o.optBoolean("request_battery_exemption", c.requestBatteryExemption);
-        c.wakeLockControl = o.optBoolean("wake_lock_control", c.wakeLockControl);
-        c.wakeLockAuto = o.optBoolean("wake_lock_auto", c.wakeLockAuto);
-        c.wifiSustain = o.optBoolean("wifi_sustain", c.wifiSustain);
         c.kernelForeground = o.optBoolean("kernel_foreground", c.kernelForeground);
         c.verboseLogs = o.optBoolean("verbose_logs", c.verboseLogs);
         c.outboundMinIntervalMs = bounded(o.optInt("outbound_min_interval_ms", c.outboundMinIntervalMs), 0, 60000);

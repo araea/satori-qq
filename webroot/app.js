@@ -8,9 +8,6 @@ import {
 const DEFAULT_PORT = 3001;
 /** 管理页能改的开关：键、标题、说明。其余键（高级选项）保存时原样保留。 */
 const SWITCHES = [
-  ['status_notification', '状态通知', '在通知栏显示连接状态，点按可回到 QQ。'],
-  ['wake_lock_auto', '启动时保持唤醒', 'QQ 启动后立即持有唤醒锁，减少掉线，待机耗电会增加。'],
-  ['wifi_sustain', '保持 Wi-Fi 连接', '有客户端连接时持有 Wi-Fi 锁。只在 Wi-Fi 下有效。'],
   ['manual_self_messages', '投递手机上手动发的消息', '你在 QQ 里亲手发的消息也作为事件投递，作者为独立身份 qq-client:账号，方便测试机器人。'],
 ];
 
@@ -158,7 +155,7 @@ function diagnostics() {
   const dd = S.d;
   let module = !dd ? '未知' : !dd.module ? '未安装' : dd.version || '已安装';
   if (dd?.updateVersion) module += `（${dd.updateVersion} 待重启手机）`;
-  let running = '未连接', compat = '—', notice = '—', failures = '—', sessionErrors = '—';
+  let running = '未连接', compat = '—', notice = '—', wake = '—', failures = '—', sessionErrors = '—';
   if (hz) {
     running = hz.version || '未知';
     if (dd?.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
@@ -167,7 +164,10 @@ function diagnostics() {
     const ns = String(hz.notice || '');
     notice = ns.includes('posted=yes') ? '已显示' : ns.startsWith('disabled/') ? 'QQ 通知权限关闭'
       : ns.includes('/chan=BLOCKED') ? '知弦通知渠道关闭' : ns.includes('/chan=MISSING') ? '知弦通知渠道不可用'
-      : ns === 'off' ? '设置中已关闭' : '未显示';
+      : ns === 'off' ? '模块已关闭' : '未显示';
+    const wk = String(hz.wakelock || '');
+    wake = wk === 'off' ? '模块已关闭' : wk.includes('cpu=held') && wk.includes('wifi=held') ? '自动持有（CPU · Wi-Fi）'
+      : wk.includes('cpu=held') ? '自动持有（仅 CPU）' : wk.includes('wifi=held') ? '自动持有（仅 Wi-Fi）' : '未持有';
     failures = `${hz.sso?.failures || 0} 次`;
     sessionErrors = `${hz.sso?.session_errors || 0} 次`;
   }
@@ -176,10 +176,10 @@ function diagnostics() {
   const source = !hz ? '—' : { module: `管理页（第 ${hz.config_revision} 版）`, default: '默认值', 'module-invalid': 'config.json 无效' }[hz.config_status]
     || String(hz.config_status || '—').replace(/^file:/, '文件 ');
   return [!dd ? '未知' : dd.enabled ? '开启' : '已关闭', module, running, dd?.qqVersion || (dd?.installed ? '已安装' : '未安装'),
-    compat, source, notice, failures, sessionErrors, keeper];
+    compat, source, notice, wake, failures, sessionErrors, keeper];
 }
 
-const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '内核接口', '设置来源', '状态通知', '请求失败', '会话错误', '常驻守护'];
+const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '内核接口', '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'];
 
 function report() {
   const lines = ['知弦 · 诊断报告', `检查时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `结论：${heroLine().title}`];
@@ -246,6 +246,7 @@ document.body.append(
       h('label', { class: 'field' }, portField, h('span', { text: '本机端口' })), portHint,
       h('label', { class: 'field' }, tokenField, h('span', { text: '连接令牌' }), eye), tokenHint),
     section('运行偏好'), group(...toggles),
+    note('常驻通知与唤醒锁由服务自动管理：模块开启时自动发布状态通知、自动持有 CPU 与 Wi-Fi 锁；关闭模块时一起撤销，不需要在通知里点按。'),
     h('div', { class: 'row' }, saveBtn, button('重新启动 QQ', 'tonal', relaunch, 'restart')),
     appliedText,
     section('模块'), group(moduleSwitch),
@@ -283,6 +284,9 @@ async function save() {
   const next = { ...(S.config || {}), port: +portField.value.trim(), token: tokenField.value, revision: revision() + 1 };
   for (const t of toggles) next[t.key] = t.input.checked;
   delete next.enabled; // 主开关只认 QQ 数据目录里的开关文件
+  // 这几个键已由自动策略取代，保存时顺手从旧设置里清掉。
+  for (const k of ['status_notification', 'wake_lock_control', 'wake_lock_auto', 'wifi_sustain',
+    'request_battery_exemption']) delete next[k];
   const r = await ctl('write-config', toB64(JSON.stringify(next, null, 2)));
   if (r.kv.ok === '1') {
     S.config = next;

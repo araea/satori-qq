@@ -1,5 +1,6 @@
 package com.satori.qq.qq;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import com.satori.qq.L;
@@ -1570,18 +1571,14 @@ public final class ExtraSvc {
         // 详情（含已下载的本地路径）。
         reg("group_file_get", NONE, false, "guild_id, file_id",
                 (s, p) -> {
-                    Result r = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
+                    // The cached root listing answers almost instantly and carries the same
+                    // GroupFileInfo fields on 9.5.0, where getGroupFileInfo can stay silent.
+                    JSONObject item = s.findGroupFileInListing(groupOf(p), p.optString("file_id", ""));
+                    if (item != null) return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                            .put("data", new JSONObject().put("fileInfo", item));
+                    return s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
                             (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", groupOf(p),
-                                    p.optString("file_id", ""), cb), 2_500L);
-                    // On 9.5.0 this callback can stay silent for root files that are already in
-                    // the directory cache; fall back to the cached listing so the action still
-                    // answers with real metadata instead of waiting 15 seconds.
-                    if (!r.ok() && r.payload == null) {
-                        JSONObject item = s.findGroupFileInListing(groupOf(p), p.optString("file_id", ""));
-                        if (item != null) return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
-                                .put("data", new JSONObject().put("fileInfo", item));
-                    }
-                    return r;
+                                    p.optString("file_id", ""), cb));
                 });
 
         // 群文件列表：内核 getGroupFileList，结果从 onGroupFileInfoUpdate 按请求号取回；
@@ -1591,9 +1588,8 @@ public final class ExtraSvc {
                 (s, p) -> s.listGroupFiles(groupOf(p), p.optString("folder_id", ""),
                         p.optInt("start_index", 0), p.optInt("limit", 50)));
 
-        // onlyDownloadFile(Contact, ArrayList<DownloadGroupFileParams>) —— 下载群文件。
-        // 没有回调返回值，完成通知从 onRichMediaDownloadComplete 按 fileId 唤醒；
-        // 等不来就按 getGroupFileInfo 的本地路径兜底，再不行才报超时。
+        // 群文件下载：transGroupFile 的回执直接给出落盘信息，9.5.0 上比 onlyDownloadFile 可靠；
+        // 真实文件落在宿主 QQfile_recv 目录，按文件名（含 " (n)" 去重名）找最新一份。
         reg("group_file_download", NONE, true,
                 "guild_id, file_id, file_name?, file_model_id?, file_size?",
                 (s, p) -> {
@@ -1604,80 +1600,50 @@ public final class ExtraSvc {
                     final long[] meta = {p.optLong("file_model_id", 0), p.optLong("file_size", 0)};
                     final String[] name = {p.optString("file_name", "")};
                     if (meta[0] == 0 || meta[1] == 0 || name[0].isEmpty()) {
-                        Result info = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
-                                (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", g, fileId, cb));
-                        if (info.ok() && info.payload != null) {
-                            Object fi = s.ref.get(info.payload, "fileInfo");
-                            if (fi == null) fi = info.payload;
-                            if (meta[0] == 0) meta[0] = Ref.asLong(s.ref.get(fi, "fileModelId"));
-                            if (meta[1] == 0) meta[1] = Ref.asLong(s.ref.get(fi, "fileSize"));
-                            if (name[0].isEmpty()) name[0] = Ref.asStr(s.ref.get(fi, "fileName"));
+                        JSONObject item = s.findGroupFileInListing(g, fileId);
+                        if (item != null) {
+                            if (meta[0] == 0) meta[0] = item.optLong("fileModelId", 0);
+                            if (meta[1] == 0) meta[1] = item.optLong("fileSize", 0);
+                            if (name[0].isEmpty()) name[0] = item.optString("fileName", "");
                         }
                     }
-                    QQClient.TransWait wait = s.qq.newTransWait(fileId);
-                    Object contact = s.contactOf(p);
-                    Object params = s.ref.neu("com.tencent.qqnt.kernel.nativeinterface.DownloadGroupFileParams");
-                    s.ref.put(params, "fileId", fileId);
-                    s.ref.put(params, "fileModelId", meta[0]);
-                    s.ref.put(params, "fileName", name[0]);
-                    s.ref.put(params, "fileSize", meta[1]);
-                    ArrayList<Object> one = new ArrayList<>();
-                    one.add(params);
-                    Object media = s.svc("richmedia");
-                    s.onMain(() -> {
-                        try {
-                            s.ref.call(media, "onlyDownloadFile", contact, fileId, one);
-                        } catch (Throwable t) {
-                            L.e("ExtraSvc group_file_download", t);
-                            wait.latch.countDown();
-                        }
-                    });
-                    try {
-                        boolean arrived = wait.latch.await(5, TimeUnit.SECONDS);
-                        String path = wait.path;
-                        long err = wait.errorCode;
-                        int code = arrived ? (int) err : -1;
-                        String message = arrived ? wait.errorMessage : "";
-                        // 9.5.0 can keep the download callback silent for cached root files.
-                        // Fall back to transGroupFile, which returns the saved path directly.
-                        if (!arrived || err != 0 || path.isEmpty()) {
-                            Result trans = s.call(s.svc("richmedia"), TRANS_GROUP_FILE_CB, "transGroupFile",
-                                    (svc2, cb) -> s.ref.call(svc2, "transGroupFile", g, fileId, cb), 25_000L);
-                            if (trans.ok() && trans.payload != null) {
-                                Object result = s.ref.getOrNull(trans.payload, "result");
-                                int ret = result == null ? 0 : Ref.asInt(s.ref.getOrNull(result, "retCode"));
-                                String saved = Ref.asStr(s.ref.getOrNull(trans.payload, "saveFilePath"));
-                                if (ret == 0 && !saved.isEmpty()) {
-                                    path = saved;
-                                    err = 0;
-                                    code = 0;
-                                    message = "";
-                                } else if (ret != 0) {
-                                    code = ret;
-                                    message = Ref.asStr(s.ref.getOrNull(result, "retMsg"));
-                                }
+                    long startedMs = System.currentTimeMillis();
+                    Result trans = s.call(s.svc("richmedia"), TRANS_GROUP_FILE_CB, "transGroupFile",
+                            (svc2, cb) -> s.ref.call(svc2, "transGroupFile", g, fileId, cb), 25_000L);
+                    int code = trans.code;
+                    String message = trans.msg;
+                    String path = "";
+                    if (trans.ok() && trans.payload != null) {
+                        Object result = s.ref.getOrNull(trans.payload, "result");
+                        int ret = result == null ? 0 : Ref.asInt(s.ref.getOrNull(result, "retCode"));
+                        String retMsg = result == null ? "" : Ref.asStr(s.ref.getOrNull(result, "retMsg"));
+                        String saved = Ref.asStr(s.ref.getOrNull(trans.payload, "saveFilePath"));
+                        if (ret == 0) {
+                            code = 0;
+                            message = "";
+                            File direct = saved.isEmpty() ? null : new File(saved);
+                            if (direct != null && direct.isFile() && direct.length() > 0) {
+                                path = direct.getAbsolutePath();
+                            } else {
+                                String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
+                                if (!resolved.isEmpty()) path = resolved;
                             }
+                        } else {
+                            code = ret;
+                            message = retMsg.isEmpty() ? "transGroupFile retCode=" + ret : retMsg;
                         }
-                        if ((err != 0 || path.isEmpty()) && s.svc("richmedia") != null) {
-                            JSONObject item = s.findGroupFileInListing(g, fileId);
-                            String local = item == null ? "" : item.optString("localPath", "");
-                            if (!local.isEmpty() && new File(local).isFile()) {
-                                path = local;
-                                err = 0;
-                                code = 0;
-                                message = "";
-                            }
-                        }
-                        JSONObject out = new JSONObject();
-                        out.put("ok", err == 0 && !path.isEmpty())
-                                .put("code", code).put("msg", message == null ? "" : message)
-                                .put("file_id", fileId).put("file_name", name[0])
-                                .put("file_size", meta[1]).put("path", path);
-                        if (!arrived) out.put("assumed", true);
-                        return out;
-                    } finally {
-                        s.qq.forgetTransWait(fileId);
                     }
+                    if (path.isEmpty() && code == 0) {
+                        String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
+                        if (!resolved.isEmpty()) path = resolved;
+                    }
+                    JSONObject out = new JSONObject();
+                    out.put("ok", code == 0 && !path.isEmpty())
+                            .put("code", code)
+                            .put("msg", message == null ? "" : message)
+                            .put("file_id", fileId).put("file_name", name[0])
+                            .put("file_size", meta[1]).put("path", path);
+                    return out;
                 });
 
         // onlyUploadFile(Contact, ArrayList<UploadGroupFileParams>) —— 上传群文件。
@@ -1690,6 +1656,7 @@ public final class ExtraSvc {
                     if (local == null || !local.isFile())
                         throw new IllegalArgumentException("cannot resolve upload file");
                     String name = p.optString("name", local.getName());
+                    local = Media.stageForUpload(local);
                     QQClient.TransWait wait = s.qq.newTransWait(name, name);
                     Object contact = s.contactOf(p);
                     Object params = s.ref.neu("com.tencent.qqnt.kernel.nativeinterface.UploadGroupFileParams");
@@ -1726,9 +1693,12 @@ public final class ExtraSvc {
                                 arrived = true;
                             }
                         }
+                        String uploadMsg = wait.errorMessage;
+                        if ((uploadMsg == null || uploadMsg.isEmpty()) && wait.errorCode != 0)
+                            uploadMsg = "onlyUploadFile code=" + wait.errorCode;
                         out.put("ok", arrived ? wait.errorCode == 0 : true)
                                 .put("code", (int) wait.errorCode)
-                                .put("msg", wait.errorMessage)
+                                .put("msg", uploadMsg == null ? "" : uploadMsg)
                                 .put("file_name", name).put("file_size", local.length())
                                 .put("local_path", local.getAbsolutePath());
                         if (arrived && !wait.path.isEmpty()) out.put("path", wait.path);
@@ -2831,6 +2801,44 @@ public final class ExtraSvc {
                         .put("ownerMatchCount", Ref.asInt(ref.get(result, "ownerMatchCount")))
                         .put("syncCookie", Ref.asStr(ref.get(result, "syncCookie")))
                         .put("scanned", scanned).put("word", word).put("source", "by_word"));
+    }
+
+    /** Locate the file QQ saved for a group download (QQfile_recv, with " (n)" de-duplication). */
+    private String resolveGroupFilePath(String name, String fileId, long startedMs) {
+        ArrayList<File> dirs = new ArrayList<>();
+        try {
+            Context ctx = qq.appContext();
+            if (ctx != null) {
+                File dataDir = ctx.getFilesDir() == null ? null : ctx.getFilesDir().getParentFile();
+                if (dataDir != null) dirs.add(new File(dataDir, "QQfile_recv"));
+                File ext = ctx.getExternalFilesDir(null);
+                if (ext != null) {
+                    dirs.add(new File(ext.getParentFile(), "Tencent/QQfile_recv"));
+                    dirs.add(new File(ext, "Tencent/QQfile_recv"));
+                }
+            }
+        } catch (Throwable ignore) {}
+        dirs.add(new File("/data/user/0/com.tencent.mobileqq/QQfile_recv"));
+        dirs.add(new File("/storage/emulated/0/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv"));
+        File best = null;
+        String base = name == null ? "" : name;
+        for (File dir : dirs) {
+            if (dir == null || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f == null || !f.isFile() || f.length() <= 0) continue;
+                String fn = f.getName();
+                boolean match = !base.isEmpty()
+                        && (fn.equals(base) || fn.startsWith(base + " (") || fn.startsWith(base + "("));
+                if (!match && !fileId.isEmpty()) match = fn.contains(fileId.replace("/", ""));
+                if (!match) continue;
+                // Prefer a file written by this download; if all are older still take the newest.
+                if (best == null || f.lastModified() > best.lastModified()) best = f;
+            }
+        }
+        if (best != null) return best.getAbsolutePath();
+        return "";
     }
 
     /** Look up one group file in the cached root listing by fileId. */

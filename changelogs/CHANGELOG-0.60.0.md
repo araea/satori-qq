@@ -3,7 +3,7 @@
 ## QQ 9.5.0 适配
 
 - `internal/compat` 新增 `methods` 表：按接口、方法名与参数个数核对 74 个关键内核入口；升级后第一眼就能看到方法签名失配，不必等动作超时。
-- `internal/compat` 静态自检 268/268 通过（9.5.0 安装包：类型 101、服务 7、结构体 27、回调 45、QQ 侧 10、方法 74、生命周期 3、pskey 1）。
+- `internal/compat` 静态自检 267/267 通过（9.5.0 安装包：类型 100、服务 7、结构体 27、回调 45、QQ 侧 10、方法 74、生命周期 3、pskey 1）。
 - `group_file_download` 的 `onlyDownloadFile` 按 9.5.0 的真实三参数形状调用（`Contact, fileUuid, ArrayList<DownloadGroupFileParams>`），不再在真正下载时抛 `NoSuchMethodError`；5 秒无完成通知时改走 `transGroupFile` 的 `saveFilePath`，再退到群文件列表里的 `localPath`。`group_file_get` 的 `getGroupFileInfo` 在 9.5.0 对已缓存根目录文件可能不回调，2.5 秒后从群文件列表补答案。
 - `group_file_upload` 完成通知按 `fileId`、`commonFileInfo.fileName`、`filePath` 尾段与登记名四路匹配；20 秒没有完成通知时改为列群文件核实，不再让 HTTP 请求卡三分钟。
 - `group_ext_list` 的 `force=true` 在 9.5.0 上若只推到缓存列表，1.5 秒后自动退回缓存的 `force=false` 查询并标 `stale`，不再固定等 6 秒超时。
@@ -22,3 +22,5 @@
 - HTTP 服务改用可复用的缓存线程池（含连接集合与停服清理），不再每个 TCP 连接新建线程。
 - 本地消息检索的纯文本与大小写缓存进 `MsgStore.Rec`，重复检索不再反复解析元素串。
 - Stealth 快照缓存从 5 秒延长到 60 秒，减少 `/healthz`、`internal/status` 在稳定期的 `/proc` 扫描开销。
+
+- `group_file_upload` 对沙箱外的本地路径（如 `/sdcard/Download`）先复制到 QQ 自己的缓存目录再交给 `onlyUploadFile`，避免 scoped storage 让原生上传读不到文件。

@@ -114,6 +114,32 @@ public final class Media {
         return AudioTranscoder.convert(ref, file, format, dir);
     }
 
+    /**
+     * Make a local file readable by QQ's own native uploader. Files outside the host app's private
+     * sandbox (for example /sdcard/Download on scoped storage) are staged into the host cache.
+     */
+    public static File stageForUpload(File file) {
+        if (file == null || !file.isFile()) return null;
+        try {
+            String path = file.getAbsolutePath();
+            File dir = tempDir();
+            String ownData = "/data/user/0/com.tencent.mobileqq/";
+            String ownDataAlias = "/data/data/com.tencent.mobileqq/";
+            String ownCache = dir.getAbsolutePath() + "/";
+            if (path.startsWith(ownCache) || path.startsWith(ownData) || path.startsWith(ownDataAlias)) {
+                return file;
+            }
+            String suffix = safeSuffix(file.getName());
+            if (suffix.isEmpty()) suffix = ".bin";
+            File out = File.createTempFile("ntm", suffix, dir);
+            copyFile(file, out);
+            return out.isFile() && out.length() == file.length() ? out : file;
+        } catch (Throwable t) {
+            if (L.verbose()) L.e("Media.stageForUpload", t);
+            return file;
+        }
+    }
+
     /** Persist one Satori multipart upload in the module-owned, periodically cleaned cache. */
     public static File storeUpload(byte[] data, String filename, String contentType) throws Exception {
         if (data == null) data = new byte[0];

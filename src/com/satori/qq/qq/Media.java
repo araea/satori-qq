@@ -15,6 +15,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -75,16 +76,18 @@ public final class Media {
     /** Remove stale module-owned temporary files, never arbitrary QQ cache. */
     public static int cleanTemp() {
         int deleted = 0;
-        File dir = tempDir();
-        File[] files = dir.listFiles();
-        if (files == null) return 0;
         long cutoff = System.currentTimeMillis() - 60L * 60L * 1000L;
-        for (File file : files) {
-            String name = file.getName();
-            boolean owned = name.startsWith("ntm") || name.startsWith("satori") || name.startsWith("obpcm")
-                    || name.startsWith("obamr") || name.startsWith("obsilk") || name.startsWith("obget")
-                    || name.startsWith("obwav") || name.startsWith("obm4a");
-            if (owned && file.isFile() && file.lastModified() < cutoff && file.delete()) deleted++;
+        File[] dirs = new File[]{tempDir(), uploadRecvDir()};
+        for (File dir : dirs) {
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File file : files) {
+                String name = file.getName();
+                boolean owned = name.startsWith("ntm") || name.startsWith("satori") || name.startsWith("obpcm")
+                        || name.startsWith("obamr") || name.startsWith("obsilk") || name.startsWith("obget")
+                        || name.startsWith("obwav") || name.startsWith("obm4a");
+                if (owned && file.isFile() && file.lastModified() < cutoff && file.delete()) deleted++;
+            }
         }
         return deleted;
     }
@@ -118,17 +121,25 @@ public final class Media {
      * Make a local file readable by QQ's own native uploader. Files outside the host app's private
      * sandbox (for example /sdcard/Download on scoped storage) are staged into the host cache.
      */
+    /**
+     * Native QQ rich-media upload reads sources reliably only from its own QQfile_recv tree.
+     * Copy anything outside it there (neutral "ntm" name; cleaned hourly), never leave a source in
+     * the module cache or shared storage where the native uploader rejects it.
+     */
+    private static File uploadRecvDir() {
+        File dir = new File("/data/user/0/com.tencent.mobileqq/QQfile_recv");
+        if (dir.isDirectory()) return dir;
+        dir = new File("/data/data/com.tencent.mobileqq/QQfile_recv");
+        if (dir.isDirectory()) return dir;
+        return tempDir();
+    }
+
     public static File stageForUpload(File file) {
         if (file == null || !file.isFile()) return null;
         try {
             String path = file.getAbsolutePath();
-            File dir = tempDir();
-            String ownData = "/data/user/0/com.tencent.mobileqq/";
-            String ownDataAlias = "/data/data/com.tencent.mobileqq/";
-            String ownCache = dir.getAbsolutePath() + "/";
-            if (path.startsWith(ownCache) || path.startsWith(ownData) || path.startsWith(ownDataAlias)) {
-                return file;
-            }
+            File dir = uploadRecvDir();
+            if (path.startsWith(dir.getAbsolutePath() + "/")) return file;
             String suffix = safeSuffix(file.getName());
             if (suffix.isEmpty()) suffix = ".bin";
             File out = File.createTempFile("ntm", suffix, dir);
@@ -137,6 +148,26 @@ public final class Media {
         } catch (Throwable t) {
             if (L.verbose()) L.e("Media.stageForUpload", t);
             return file;
+        }
+    }
+
+    /** Pure-Java MD5 (the native helper can reject sources outside QQ's own trees). */
+    public static String md5Hex(File file) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            try (InputStream in = new FileInputStream(file)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            byte[] d = md.digest();
+            StringBuilder out = new StringBuilder(d.length * 2);
+            for (byte b : d) out.append(Character.forDigit((b >> 4) & 15, 16))
+                    .append(Character.forDigit(b & 15, 16));
+            return out.toString();
+        } catch (Throwable t) {
+            L.e("Media.md5Hex", t);
+            return "";
         }
     }
 
@@ -846,8 +877,11 @@ public final class Media {
     /** Build a KELEMTYPEFILE(3) file element (QQ uploads on sendMsg). Returns null on failure. */
     public static Object buildFileElement(Ref ref, Object msgService, File file, String displayName) {
         try {
+            file = stageForUpload(file);
+            if (file == null || !file.isFile()) return null;
             String path = file.getAbsolutePath();
-            String md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
+            String md5 = md5Hex(file);
+            if (md5.isEmpty()) md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
             String fileName = (displayName == null || displayName.isEmpty()) ? file.getName() : displayName;
             String dest = richMediaDest(ref, msgService, 3, md5, fileName);
             copyToDest(ref, path, dest, file.length());
@@ -877,8 +911,11 @@ public final class Media {
      */
     public static Object buildGroupFileElement(Ref ref, Object msgService, File file, String displayName) {
         try {
+            file = stageForUpload(file);
+            if (file == null || !file.isFile()) return null;
             String path = file.getAbsolutePath();
-            String md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
+            String md5 = md5Hex(file);
+            if (md5.isEmpty()) md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
             String fileName = displayName == null || displayName.isEmpty() ? file.getName() : displayName;
             // Copy into QQ's NT rich-media staging path; a raw cache path outside that tree is
             // rejected by the native uploader with "rich media transfer failed".

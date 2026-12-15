@@ -24,3 +24,4 @@
 - Stealth 快照缓存从 5 秒延长到 60 秒，减少 `/healthz`、`internal/status` 在稳定期的 `/proc` 扫描开销。
 
 - `group_file_upload` 改用 `MsgService.sendMsg` 携带 `FileElement`（`fileBizId=102`）上传并提交到群根目录：9.5.0 的 `onlyUploadFile` 只触发传输通知、不会把文件写进群目录（实测还会回 `2006012`）；沙箱外路径先暂存到 QQ 缓存。发出去的文件消息计入回声抑制，再用群文件列表按名字确认。
+- 文件上传/发送统一先暂存到 QQ 自己的 `QQfile_recv` 目录，并用纯 Java 计算 MD5：放在缓存或 `/sdcard` 的源文件会让 9.5.0 原生富媒体上传直接回 `rich media transfer failed`。

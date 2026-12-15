@@ -1588,8 +1588,9 @@ public final class ExtraSvc {
                 (s, p) -> s.listGroupFiles(groupOf(p), p.optString("folder_id", ""),
                         p.optInt("start_index", 0), p.optInt("limit", 50)));
 
-        // 群文件下载：transGroupFile 的回执直接给出落盘信息，9.5.0 上比 onlyDownloadFile 可靠；
-        // 真实文件落在宿主 QQfile_recv 目录，按文件名（含 " (n)" 去重名）找最新一份。
+        // 群文件下载：先走 onlyDownloadFile(Contact, fileId, ArrayList<DownloadGroupFileParams>)，
+        // 完成通知按 fileId/文件名/路径尾段对回并给出真实落盘路径；等不到或路径无效时再退
+        // transGroupFile 与群文件列表 localPath，最后按文件名在 QQfile_recv 里找最新文件。
         reg("group_file_download", NONE, true,
                 "guild_id, file_id, file_name?, file_model_id?, file_size?",
                 (s, p) -> {
@@ -1608,37 +1609,90 @@ public final class ExtraSvc {
                         }
                     }
                     long startedMs = System.currentTimeMillis();
-                    Result trans = s.call(s.svc("richmedia"), TRANS_GROUP_FILE_CB, "transGroupFile",
-                            (svc2, cb) -> s.ref.call(svc2, "transGroupFile", g, fileId, cb), 25_000L);
-                    int code = trans.code;
-                    String message = trans.msg;
+                    int code = -1;
+                    String message = "";
                     String path = "";
-                    if (trans.ok() && trans.payload != null) {
-                        Object result = s.ref.getOrNull(trans.payload, "result");
-                        int ret = result == null ? 0 : Ref.asInt(s.ref.getOrNull(result, "retCode"));
-                        String retMsg = result == null ? "" : Ref.asStr(s.ref.getOrNull(result, "retMsg"));
-                        String saved = Ref.asStr(s.ref.getOrNull(trans.payload, "saveFilePath"));
-                        if (ret == 0) {
-                            code = 0;
-                            message = "";
-                            File direct = saved.isEmpty() ? null : new File(saved);
-                            if (direct != null && direct.isFile() && direct.length() > 0) {
-                                path = direct.getAbsolutePath();
-                            } else {
-                                String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
-                                if (!resolved.isEmpty()) path = resolved;
+                    QQClient.TransWait wait = s.qq.newTransWait(fileId, name[0]);
+                    try {
+                        Object contact = s.contactOf(p);
+                        Object params = s.ref.neu(NS + "DownloadGroupFileParams");
+                        s.ref.put(params, "fileId", fileId);
+                        s.ref.put(params, "fileModelId", meta[0]);
+                        s.ref.put(params, "fileName", name[0]);
+                        s.ref.put(params, "fileSize", meta[1]);
+                        ArrayList<Object> one = new ArrayList<>();
+                        one.add(params);
+                        Object media = s.svc("richmedia");
+                        s.onMain(() -> {
+                            try {
+                                s.ref.call(media, "onlyDownloadFile", contact, fileId, one);
+                            } catch (Throwable t) {
+                                L.e("ExtraSvc group_file_download", t);
+                                wait.errorMessage = String.valueOf(t.getMessage() == null ? t : t.getMessage());
+                                wait.errorCode = -1;
+                                wait.latch.countDown();
                             }
-                        } else {
-                            code = ret;
-                            message = retMsg.isEmpty() ? "transGroupFile retCode=" + ret : retMsg;
+                        });
+                        boolean arrived = wait.latch.await(8, TimeUnit.SECONDS);
+                        if (arrived) {
+                            path = wait.path == null ? "" : wait.path;
+                            if (wait.errorCode != 0) {
+                                code = (int) wait.errorCode;
+                                message = wait.errorMessage == null ? "" : wait.errorMessage;
+                            } else {
+                                code = 0;
+                                message = "";
+                            }
                         }
-                    }
-                    if (path.isEmpty() && code == 0) {
-                        String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
-                        if (!resolved.isEmpty()) path = resolved;
+                        if (!path.isEmpty() && !(new File(path).isFile() && new File(path).length() > 0)) path = "";
+                        if (path.isEmpty()) {
+                            String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
+                            if (!resolved.isEmpty()) {
+                                path = resolved;
+                                code = 0;
+                                message = "";
+                            }
+                        }
+                        if (path.isEmpty()) {
+                            Result trans = s.call(media, TRANS_GROUP_FILE_CB, "transGroupFile",
+                                    (svc2, cb) -> s.ref.call(svc2, "transGroupFile", g, fileId, cb), 25_000L);
+                            if (trans.ok() && trans.payload != null) {
+                                Object result = s.ref.getOrNull(trans.payload, "result");
+                                int ret = result == null ? 0 : Ref.asInt(s.ref.getOrNull(result, "retCode"));
+                                String retMsg = result == null ? "" : Ref.asStr(s.ref.getOrNull(result, "retMsg"));
+                                String saved = Ref.asStr(s.ref.getOrNull(trans.payload, "saveFilePath"));
+                                if (ret == 0) {
+                                    code = 0;
+                                    message = "";
+                                    File direct = saved.isEmpty() ? null : new File(saved);
+                                    if (direct != null && direct.isFile() && direct.length() > 0) {
+                                        path = direct.getAbsolutePath();
+                                    } else {
+                                        String resolved = s.resolveGroupFilePath(name[0], fileId, startedMs);
+                                        if (!resolved.isEmpty()) path = resolved;
+                                    }
+                                } else {
+                                    code = ret;
+                                    message = retMsg.isEmpty() ? "transGroupFile retCode=" + ret : retMsg;
+                                }
+                            } else if (code == 0) {
+                                code = trans.code;
+                                message = trans.msg == null ? "" : trans.msg;
+                            }
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        code = -1;
+                        message = "interrupted";
+                    } finally {
+                        s.qq.forgetTransWait(fileId);
                     }
                     JSONObject out = new JSONObject();
-                    out.put("ok", code == 0 && !path.isEmpty())
+                    boolean ok = code == 0 && !path.isEmpty();
+                    if (!ok && (message == null || message.isEmpty())) {
+                        message = code == 0 ? "download path not found" : "download failed (code=" + code + ")";
+                    }
+                    out.put("ok", ok)
                             .put("code", code)
                             .put("msg", message == null ? "" : message)
                             .put("file_id", fileId).put("file_name", name[0])

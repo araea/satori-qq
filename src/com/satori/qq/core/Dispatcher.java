@@ -194,10 +194,11 @@ final class Dispatcher {
                 Object result = extension(name, p);
                 if (result instanceof JSONObject o && o.optBoolean("ok", false)) {
                     JSONObject data = o.optJSONObject("data");
-                    String path = data == null ? "" : data.optString("path", "");
-                    if (data != null && !path.isEmpty() && new File(path).isFile()) {
+                    String path = data == null ? o.optString("path", "") : data.optString("path", "");
+                    if (!path.isEmpty() && new File(path).isFile()) {
+                        String fileName = data == null ? o.optString("file_name", "") : data.optString("file_name", "");
                         o.put("url", groupOps.publishFile(new File(path),
-                                data.optString("file_name", new File(path).getName())));
+                                fileName.isEmpty() ? new File(path).getName() : fileName));
                     }
                 }
                 yield result;

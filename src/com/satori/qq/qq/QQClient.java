@@ -760,11 +760,14 @@ public final class QQClient {
         if (wait == null) {
             // 上传完成通知里的 fileId 不一定是登记用的那个键；按文件名/尾段再对一次。
             String tail = filePath.contains("/") ? filePath.substring(filePath.lastIndexOf('/') + 1) : filePath;
+            String bareId = fileId.startsWith("/") ? fileId.substring(1) : fileId;
             for (Map.Entry<String, TransWait> entry : transWaits.entrySet()) {
                 TransWait candidate = entry.getValue();
                 String key = entry.getKey();
                 String label = candidate.label;
-                boolean hit = (!commonName.isEmpty() && (commonName.equals(key) || commonName.equals(label)))
+                String bareKey = key.startsWith("/") ? key.substring(1) : key;
+                boolean hit = (!bareId.isEmpty() && (key.equals(fileId) || bareKey.equals(bareId)))
+                        || (!commonName.isEmpty() && (commonName.equals(key) || commonName.equals(label)))
                         || (!tail.isEmpty() && (key.endsWith(tail) || tail.endsWith(key)
                                 || (!label.isEmpty() && (label.endsWith(tail) || tail.endsWith(label)))));
                 if (hit) {
@@ -774,9 +777,13 @@ public final class QQClient {
             }
         }
         if (wait == null) return;
+        long err = Ref.asLong(ref.getOrNull(info, "fileErrCode"));
+        String errMsg = Ref.asStr(ref.getOrNull(info, "fileErrMsg"));
+        int status = Ref.asInt(ref.getOrNull(info, "trasferStatus"));
+        if (filePath.isEmpty() && err == 0 && status != 4) return; // progress update, keep waiting
         if (!filePath.isEmpty()) wait.path = filePath;
-        wait.errorCode = Ref.asLong(ref.getOrNull(info, "fileErrCode"));
-        wait.errorMessage = Ref.asStr(ref.getOrNull(info, "fileErrMsg"));
+        wait.errorCode = err;
+        wait.errorMessage = errMsg;
         wait.latch.countDown();
     }
 

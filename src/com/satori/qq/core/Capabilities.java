@@ -210,7 +210,37 @@ final class Capabilities {
             "message_forward", "voice_to_text", "request_list", "search_probe",
             "capabilities", "compat", "status", "version", "stealth", "clean_cache", "restart");
 
+    private static volatile JSONObject cached;
+
+    /** The catalog is immutable for the lifetime of the process; build it once. */
     static JSONObject build() throws Exception {
+        JSONObject existing = cached;
+        if (existing != null) return existing;
+        synchronized (Capabilities.class) {
+            existing = cached;
+            if (existing == null) {
+                existing = buildFresh();
+                cached = existing;
+            }
+            return existing;
+        }
+    }
+
+    static boolean isWriteAction(String name) {
+        if (Identity.serves(name)) return OutboundGuard.isMutation(name);
+        if (CORE_ACTIONS.contains(name)) return !CORE_READ.contains(name);
+        ExtraSvc.Spec spec = ExtraSvc.find(name);
+        return spec != null && spec.write;
+    }
+
+    static boolean isReadAction(String name) {
+        if (Identity.serves(name)) return !OutboundGuard.isMutation(name);
+        if (CORE_ACTIONS.contains(name)) return CORE_READ.contains(name);
+        ExtraSvc.Spec spec = ExtraSvc.find(name);
+        return spec != null && !spec.write;
+    }
+
+    private static JSONObject buildFresh() throws Exception {
         JSONArray actions = new JSONArray(CORE_ACTIONS);
         JSONObject params = new JSONObject()
                 .put("poke", "channel_id|guild_id?, user_id (private:uin may supply target)")

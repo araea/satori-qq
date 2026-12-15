@@ -427,13 +427,6 @@ public final class Convert {
         // Include messages typed in this QQ client. Bot-originated echoes are
         // 手打自消息会进 Koishi；message.create 回声由 SatoriHub.outboundMsgIds 拦截。
 
-        MsgStore.Rec sr = new MsgStore.Rec();
-        sr.chatType = chatType; sr.peerUin = peerUin; sr.peerUid = peerUid;
-        sr.msgId = msgId; sr.msgSeq = msgSeq; sr.msgTime = msgTime;
-        sr.senderUin = senderUin; sr.senderUid = senderUid;
-        sr.msgRecord = rec;
-        int obId = store.put(sr);
-
         Object elements = ref.get(rec, "elements");
         JSONArray segs = new JSONArray();
         StringBuilder raw = new StringBuilder();
@@ -448,11 +441,18 @@ public final class Convert {
             raw.append(peek);
         }
         if (raw.length() == 0 && !peek.isEmpty()) raw.append(peek);
+        if (segs.length() == 0 && senderUin == 0) return null;
+
+        MsgStore.Rec sr = new MsgStore.Rec();
+        sr.chatType = chatType; sr.peerUin = peerUin; sr.peerUid = peerUid;
+        sr.msgId = msgId; sr.msgSeq = msgSeq; sr.msgTime = msgTime;
+        sr.senderUin = senderUin; sr.senderUid = senderUid;
+        sr.msgRecord = rec;
         if (raw.length() > 0) {
             sr.content = raw.toString();
-            store.put(sr);
+            sr.contentIsElements = false;
         }
-        if (segs.length() == 0 && senderUin == 0) return null;
+        int obId = store.put(sr);
 
         try {
             JSONObject ev = new JSONObject();
@@ -815,7 +815,7 @@ public final class Convert {
                         break;
                     }
                     default:
-                        L.e("unparsed elementType=" + et, null);
+                        L.w("unparsed elementType=" + et);
                         break;
                 }
             } catch (Throwable ex) {

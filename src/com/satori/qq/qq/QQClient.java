@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Bridge into the Android QQ NT kernel: capture session, send, register listeners and identity. */
 public final class QQClient {
@@ -140,6 +141,33 @@ public final class QQClient {
     private final ConcurrentHashMap<Long, Long> memberEpoch = new ConcurrentHashMap<>();
     /** 账号自己在各群的身份，取自群资料的 memberRole；用来发现「自己被设成 / 取消管理员」。 */
     private final ConcurrentHashMap<Long, String> ownRoles = new ConcurrentHashMap<>();
+    /** 群列表版本：群资料/名字每变一次加一，供目录页缓存直接比对。 */
+    private final AtomicLong groupVersion =
+            new AtomicLong(1);
+    /** 成员表版本：每次重拉或成员资料变更都加一，目录页不再靠 5 秒过期的猜测。 */
+    private final ConcurrentHashMap<Long, Long> memberVersions = new ConcurrentHashMap<>();
+    /** 群名直读缓存，避免每条消息/每个事件都反射 GroupSimpleInfo。 */
+    private final ConcurrentHashMap<Long, String> groupNameCache = new ConcurrentHashMap<>();
+    /** 好友 CoreInfo 缓存与 uin/uid 解析缓存：目录与 @ 都走这里。 */
+    private volatile Map<String, Object> friendCoreCache;
+    private volatile long friendCoreAtMs;
+    private static final long FRIEND_CACHE_MS = 30_000L;
+    private final ConcurrentHashMap<Long, String> uidCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> uinCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CachedCore> coreInfoCache = new ConcurrentHashMap<>();
+    private static final long CORE_INFO_TTL_MS = 60_000L;
+    private static final class CachedCore {
+        final Object value; final long at;
+        CachedCore(Object value) { this.value = value; this.at = System.currentTimeMillis(); }
+        boolean usable() { return System.currentTimeMillis() - at < CORE_INFO_TTL_MS; }
+    }
+    private volatile long onlineCheckedAtMs;
+    private volatile boolean onlineCached;
+    private volatile long runtimeAtMs;
+    private volatile Object runtimeCached;
+    private volatile long runtimeCachedAtMs;
+    private static final long RUNTIME_TTL_MS = 250L;
+    private volatile String qqVersionCached = "";
     public static final long MEMBER_CACHE_FRESH_MS = 10 * 60_000L;
     private final Set<Long> groupMemberWarmups =
             ConcurrentHashMap.newKeySet();
@@ -161,8 +189,11 @@ public final class QQClient {
         volatile String path = "";
         volatile long errorCode = -1;
         volatile String errorMessage = "";
+        /** Optional display-name assigned to the transfer (upload completion carries no fileId). */
+        final String label;
         /** 最多等到什么时候；超时后由等待方自行放弃。 */
         final long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(3);
+        TransWait(String label) { this.label = label == null ? "" : label; }
         boolean expired() { return System.currentTimeMillis() > deadline; }
     }
 
@@ -170,8 +201,12 @@ public final class QQClient {
 
     /** 登记一个按 fileId 等完成通知的等待句柄。 */
     public TransWait newTransWait(String fileId) {
-        TransWait wait = new TransWait();
-        transWaits.put(fileId, wait);
+        return newTransWait(fileId, fileId);
+    }
+
+    public TransWait newTransWait(String key, String label) {
+        TransWait wait = new TransWait(label);
+        transWaits.put(key, wait);
         return wait;
     }
 
@@ -706,23 +741,34 @@ public final class QQClient {
     }
 
     private void completeTransWait(Object info) {
-        String fileId = Ref.asStr(ref.get(info, "fileId"));
-        String filePath = Ref.asStr(ref.get(info, "filePath"));
+        String fileId = Ref.asStr(ref.getOrNull(info, "fileId"));
+        String filePath = Ref.asStr(ref.getOrNull(info, "filePath"));
+        Object common = ref.getOrNull(info, "commonFileInfo");
+        String commonName = Ref.asStr(ref.getOrNull(common, "fileName"));
+        String commonPath = Ref.asStr(ref.getOrNull(common, "filePath"));
+        if (filePath.isEmpty() && !commonPath.isEmpty()) filePath = commonPath;
         TransWait wait = fileId.isEmpty() ? null : transWaits.get(fileId);
+        if (wait == null && !commonName.isEmpty()) wait = transWaits.get(commonName);
         if (wait == null) {
-            // 上传完成通知里的 fileId 不一定是登记用的那个键；按文件名尾段再对一次。
+            // 上传完成通知里的 fileId 不一定是登记用的那个键；按文件名/尾段再对一次。
             String tail = filePath.contains("/") ? filePath.substring(filePath.lastIndexOf('/') + 1) : filePath;
             for (Map.Entry<String, TransWait> entry : transWaits.entrySet()) {
-                if (tail.isEmpty() || entry.getKey().endsWith(tail) || tail.endsWith(entry.getKey())) {
-                    wait = entry.getValue();
+                TransWait candidate = entry.getValue();
+                String key = entry.getKey();
+                String label = candidate.label;
+                boolean hit = (!commonName.isEmpty() && (commonName.equals(key) || commonName.equals(label)))
+                        || (!tail.isEmpty() && (key.endsWith(tail) || tail.endsWith(key)
+                                || (!label.isEmpty() && (label.endsWith(tail) || tail.endsWith(label)))));
+                if (hit) {
+                    wait = candidate;
                     break;
                 }
             }
         }
         if (wait == null) return;
-        wait.path = filePath;
-        wait.errorCode = Ref.asLong(ref.get(info, "fileErrCode"));
-        wait.errorMessage = Ref.asStr(ref.get(info, "fileErrMsg"));
+        if (!filePath.isEmpty()) wait.path = filePath;
+        wait.errorCode = Ref.asLong(ref.getOrNull(info, "fileErrCode"));
+        wait.errorMessage = Ref.asStr(ref.getOrNull(info, "fileErrMsg"));
         wait.latch.countDown();
     }
 
@@ -908,6 +954,16 @@ public final class QQClient {
             buddyListenerSession = null;
             searchListenerSession = null;
             groupInfoCache.clear();
+            groupNameCache.clear();
+            friendCoreCache = null;
+            friendCoreAtMs = 0;
+            uidCache.clear();
+            uinCache.clear();
+            coreInfoCache.clear();
+            groupVersion.incrementAndGet();
+            onlineCheckedAtMs = 0;
+            runtimeCached = null;
+            runtimeAtMs = 0;
             invalidateIdentity();
         }
         session = s;
@@ -971,14 +1027,22 @@ public final class QQClient {
      * {@code logout()} 先看自己那份 {@code isLogin}，指错了就什么都不做。
      */
     public Object appRuntime() {
+        long now = System.currentTimeMillis();
+        Object cached = runtimeCached;
+        if (cached != null && now - runtimeAtMs < RUNTIME_TTL_MS) return cached;
         try {
             Object app = ref.callS(MOBILEQQ, "getMobileQQ");
             if (app == null) return null;
+            Object runtime = null;
             try {
-                Object peeked = ref.call(app, "peekAppRuntime");
-                if (peeked != null) return peeked;
+                runtime = ref.call(app, "peekAppRuntime");
             } catch (Throwable ignore) {}
-            return ref.get(app, "mAppRuntime");
+            if (runtime == null) runtime = ref.get(app, "mAppRuntime");
+            if (runtime != null) {
+                runtimeCached = runtime;
+                runtimeAtMs = now;
+            }
+            return runtime;
         } catch (Throwable t) {
             return null;
         }
@@ -1199,12 +1263,17 @@ public final class QQClient {
 
     /** Installed host QQ version, read dynamically so get_version_info survives client upgrades. */
     public String qqVersion() {
+        String cached = qqVersionCached;
+        if (!cached.isEmpty()) return cached;
         try {
             Object app = ref.callS(MOBILEQQ, "getMobileQQ");
             if (app instanceof Context) {
                 PackageInfo info = ((Context) app).getPackageManager()
                         .getPackageInfo("com.tencent.mobileqq", 0);
-                if (info != null && info.versionName != null) return info.versionName;
+                if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
+                    qqVersionCached = info.versionName;
+                    return info.versionName;
+                }
             }
         } catch (Throwable t) {
             L.e("qqVersion", t);
@@ -1223,6 +1292,15 @@ public final class QQClient {
 
     /** True only when the current account, NT session, message service and receive listener are ready. */
     public boolean isOnline() {
+        long now = System.currentTimeMillis();
+        if (now - onlineCheckedAtMs < 200L) return onlineCached;
+        boolean online = isOnlineUncached();
+        onlineCached = online;
+        onlineCheckedAtMs = now;
+        return online;
+    }
+
+    private boolean isOnlineUncached() {
         Object s = session;
         if (s == null || !listenerRegistered || listenerSession != s) return false;
         if (getMsgService(s, false) == null) return false;
@@ -2214,57 +2292,58 @@ public final class QQClient {
     /** Latest / paged history. Prefers the local NT DB over the in-memory AIO window. */
     public MsgListResult getHistory(int chatType, String peerUid, long messageSeq, int count,
                                     boolean queryOrder) {
-        StringBuilder trace = new StringBuilder("hist3 peer=").append(peerUid)
-                .append(" seq=").append(messageSeq);
+        final boolean debug = L.verbose();
+        StringBuilder trace = debug ? new StringBuilder("hist3 peer=").append(peerUid)
+                .append(" seq=").append(messageSeq) : null;
         if (messageSeq > 0) {
             MsgListResult bySeq = hydrate(chatType, peerUid,
                     getMsgs(chatType, peerUid, messageSeq, count, queryOrder));
-            trace.append(" bySeq=").append(describeList(bySeq)).append(hasElements(bySeq) ? "+el" : "");
+            if (debug) trace.append(" bySeq=").append(describeList(bySeq)).append(hasElements(bySeq) ? "+el" : "");
             if (hasElements(bySeq)) return finishHistory(bySeq, trace);
             // 游标查询成功但记录是空壳：这一页仍然属于请求的位置，不要退到「最新一页」，
             // 那会把旧游标悄悄变成第一页，客户端翻页时看到重复内容。
             if (hasRecords(bySeq) && messageSeq > 0 && bySeq.ok()) return finishHistory(bySeq, trace);
         }
         MsgListResult db = getLatestDbMsgs(chatType, peerUid, count);
-        trace.append(" db=").append(describeList(db)).append(hasElements(db) ? "+el" : "");
+        if (debug) trace.append(" db=").append(describeList(db)).append(hasElements(db) ? "+el" : "");
         if (hasElements(db)) return finishHistory(hydrate(chatType, peerUid, db), trace);
         MsgListResult include = hydrate(chatType, peerUid,
                 getMsgsIncludeSelf(chatType, peerUid, 0, count, queryOrder));
-        trace.append(" inc0=").append(describeList(include)).append(hasElements(include) ? "+el" : "");
+        if (debug) trace.append(" inc0=").append(describeList(include)).append(hasElements(include) ? "+el" : "");
         if (hasElements(include)) return finishHistory(include, trace);
         MsgListResult aio = hydrate(chatType, peerUid, getAioFirstViewLatestMsgs(chatType, peerUid, count));
-        trace.append(" aio=").append(describeList(aio)).append(hasElements(aio) ? "+el" : "");
+        if (debug) trace.append(" aio=").append(describeList(aio)).append(hasElements(aio) ? "+el" : "");
         if (hasElements(aio)) return finishHistory(aio, trace);
         MsgListResult last = getLastMessageList(chatType, peerUid);
-        trace.append(" last=").append(describeList(last));
+        if (debug) trace.append(" last=").append(describeList(last));
         Anchor a = recentAnchor(chatType, peerUid);
         fillAnchor(a, db);
         fillAnchor(a, last);
         fillAnchor(a, include);
-        trace.append(" anchor=").append(a.msgId).append('/').append(a.msgSeq);
+        if (debug) trace.append(" anchor=").append(a.msgId).append('/').append(a.msgSeq);
         if (a.msgId != 0) {
             MsgListResult fromId = hydrate(chatType, peerUid,
                     getMsgsIncludeSelf(chatType, peerUid, a.msgId, count, queryOrder));
-            trace.append(" incId=").append(describeList(fromId)).append(hasElements(fromId) ? "+el" : "");
+            if (debug) trace.append(" incId=").append(describeList(fromId)).append(hasElements(fromId) ? "+el" : "");
             if (hasElements(fromId)) return finishHistory(fromId, trace);
         }
         if (a.msgSeq != 0) {
             MsgListResult bySeqA = hydrate(chatType, peerUid,
                     getMsgs(chatType, peerUid, a.msgSeq, count, queryOrder));
-            trace.append(" bySeqA=").append(describeList(bySeqA)).append(hasElements(bySeqA) ? "+el" : "");
+            if (debug) trace.append(" bySeqA=").append(describeList(bySeqA)).append(hasElements(bySeqA) ? "+el" : "");
             if (hasElements(bySeqA)) return finishHistory(bySeqA, trace);
         }
         MsgListResult queried = hydrate(chatType, peerUid,
                 queryMsgs(chatType, peerUid, a.msgId, a.msgTime,
                         a.msgSeq != 0 ? a.msgSeq : messageSeq, count, queryOrder));
-        trace.append(" query=").append(describeList(queried)).append(hasElements(queried) ? "+el" : "");
+        if (debug) trace.append(" query=").append(describeList(queried)).append(hasElements(queried) ? "+el" : "");
         if (hasElements(queried)) return finishHistory(queried, trace);
         if (hasRecords(db)) return finishHistory(hydrate(chatType, peerUid, db), trace);
         if (hasRecords(last)) return finishHistory(hydrate(chatType, peerUid, last), trace);
         MsgListResult fallback = hydrate(chatType, peerUid, messageSeq > 0
                 ? getMsgs(chatType, peerUid, messageSeq, count, queryOrder)
                 : getMsgs(chatType, peerUid, 0, count, queryOrder));
-        trace.append(" get0=").append(describeList(fallback));
+        if (debug) trace.append(" get0=").append(describeList(fallback));
         return finishHistory(fallback, trace);
     }
 
@@ -2339,15 +2418,17 @@ public final class QQClient {
                 } catch (Throwable ignore) {}
             }
         }
-        trace.append(" sample=").append(sampleRecord(r));
-        if (!r.texts.isEmpty()) trace.append(" texts=").append(r.texts.size());
-        r.trace = trace.toString();
-        L.d(r.trace);
-        // Same reasoning as dumpSent: the trace belongs in logcat, not in a file in Android/data.
-        if (L.verbose()) try {
-            File f = Paths.of("history.txt");
-            try (FileWriter w = new FileWriter(f, false)) { w.write(r.trace); }
-        } catch (Throwable ignore) {}
+        if (trace != null) {
+            trace.append(" sample=").append(sampleRecord(r));
+            if (!r.texts.isEmpty()) trace.append(" texts=").append(r.texts.size());
+            r.trace = trace.toString();
+            L.d(r.trace);
+            // Same reasoning as dumpSent: the trace belongs in logcat, not in a file in Android/data.
+            try {
+                File f = Paths.of("history.txt");
+                try (FileWriter w = new FileWriter(f, false)) { w.write(r.trace); }
+            } catch (Throwable ignore) {}
+        }
         return r;
     }
 
@@ -2580,6 +2661,17 @@ public final class QQClient {
 
     // ---------- group queries ----------
     private final Map<Long, Object> groupInfoCache = new ConcurrentHashMap<>();
+
+    public long groupVersion() { return groupVersion.get(); }
+
+    public long memberVersion(long groupCode) {
+        Long v = memberVersions.get(groupCode);
+        return v == null ? 0L : v;
+    }
+
+    private void bumpMemberVersion(long groupCode) {
+        if (groupCode != 0) memberVersions.merge(groupCode, 1L, Long::sum);
+    }
     private volatile boolean groupListenerRegistered;
     private volatile Object groupListenerSession;
     private volatile boolean buddyListenerRegistered;
@@ -2599,16 +2691,20 @@ public final class QQClient {
                     if ("onGroupListUpdate".equals(name) && args != null && args.length >= 2
                             && args[1] instanceof List) {
                         String update = args[0] == null ? "" : String.valueOf(args[0]).toUpperCase();
+                        groupVersion.incrementAndGet();
                         for (Object gi : (List<?>) args[1]) {
                             long code = Ref.asLong(ref.get(gi, "groupCode"));
                             if (code == 0) continue;
                             if (update.contains("DELETE") || update.contains("REMOVE")
                                     || update.contains("DEL") || update.contains("QUIT")
-                                    || update.contains("EXIT"))
+                                    || update.contains("EXIT")) {
                                 groupInfoCache.remove(code);
-                            else {
+                                groupNameCache.remove(code);
+                            } else {
                                 Object merged = mergeGroupInfo(groupInfoCache.get(code), gi);
                                 groupInfoCache.put(code, merged);
+                                String gname = groupNameFromInfo(merged);
+                                if (!gname.isEmpty()) groupNameCache.put(code, gname);
                                 noteOwnRole(code, merged);
                             }
                         }
@@ -2818,11 +2914,13 @@ public final class QQClient {
                             groupMemberByUin.remove(oldest);
                             groupMemberFetchedAt.remove(oldest);
                             ownRoles.remove(oldest);
+                            memberVersions.remove(oldest);
                         }
                     }
                     Map<String, Object> previous = groupMemberCache.put(groupCode, result);
                     groupMemberByUin.put(groupCode, indexByUin(result));
                     groupMemberFetchedAt.put(groupCode, System.currentTimeMillis());
+                    bumpMemberVersion(groupCode);
                     if (previous != null) compareRoles(groupCode, previous, result.values());
                     return result;
                 }
@@ -2948,6 +3046,7 @@ public final class QQClient {
     private void memberInfoChanged(long groupCode, Map<?, ?> changed) {
         if (groupCode == 0 || changed.isEmpty()) return;
         bumpMemberEpoch(groupCode);
+        bumpMemberVersion(groupCode);
         Map<String, Object> members = groupMemberCache.get(groupCode);
         if (members == null) return;
         Map<String, Object> merged = new HashMap<>(members);
@@ -3498,8 +3597,14 @@ public final class QQClient {
         if (groupCode == 0 || name == null || name.isEmpty()) return;
         ensureGroupNamesLoaded();
         String prev = knownGroupNames.put(groupCode, name);
+        String oldCached = groupNameCache.put(groupCode, name);
         if (prev != null && !prev.equals(name)) L.i("group name " + groupCode + ": " + prev + " -> " + name);
-        if (prev == null || !prev.equals(name)) saveGroupNames();
+        if ((prev == null || !prev.equals(name)) && (oldCached == null || !oldCached.equals(name))) {
+            groupVersion.incrementAndGet();
+            saveGroupNames();
+        } else if (prev == null || !prev.equals(name)) {
+            saveGroupNames();
+        }
     }
 
     private synchronized void ensureGroupNamesLoaded() {
@@ -3575,8 +3680,7 @@ public final class QQClient {
      * 事后查明那个空名字是测试自己改坏的（见 `tests/ws-write-sweep.js` 的改名用例），不是内核
      * 缺数据，兜底本身也就没有存在的理由——三个内核接口、一百多行，全是给一个不存在的问题写的。
      */
-    public String groupName(long groupCode) {
-        Object gi = groupInfoCache.get(groupCode);
+    private String groupNameFromInfo(Object gi) {
         if (gi == null) return "";
         try {
             String name = Ref.asStr(ref.get(gi, "groupName"));
@@ -3588,9 +3692,22 @@ public final class QQClient {
         }
     }
 
+    public String groupName(long groupCode) {
+        String cached = groupNameCache.get(groupCode);
+        if (cached != null) return cached;
+        Object gi = groupInfoCache.get(groupCode);
+        if (gi == null) return "";
+        String name = groupNameFromInfo(gi);
+        if (!name.isEmpty()) groupNameCache.put(groupCode, name);
+        return name;
+    }
+
     /** Resolve a uin to its QQNT uid via the profile service (synchronous). Empty on failure. */
     @SuppressWarnings("unchecked")
     public String resolveUid(long uin) {
+        if (uin == 0) return "";
+        String cached = uidCache.get(uin);
+        if (cached != null) return cached;
         try {
             Object profile = getProfileService();
             if (profile == null) return "";
@@ -3600,7 +3717,12 @@ public final class QQClient {
             if (res instanceof Map) {
                 Object uid = ((Map<Object, Object>) res).get(uin);
                 if (uid == null) uid = ((Map<Object, Object>) res).get(Long.valueOf(uin));
-                return uid == null ? "" : String.valueOf(uid);
+                String value = uid == null ? "" : String.valueOf(uid);
+                if (!value.isEmpty()) {
+                    if (uidCache.size() > 8192) uidCache.clear();
+                    uidCache.put(uin, value);
+                }
+                return value;
             }
         } catch (Throwable t) {
             L.e("resolveUid " + uin, t);
@@ -3612,6 +3734,8 @@ public final class QQClient {
     @SuppressWarnings("unchecked")
     public long resolveUin(String uid) {
         if (uid == null || uid.isEmpty()) return 0;
+        Long cached = uinCache.get(uid);
+        if (cached != null) return cached;
         try {
             Object profile = getProfileService();
             if (profile == null) return 0;
@@ -3620,7 +3744,12 @@ public final class QQClient {
             Object res = ref.call(profile, "getUinByUid", "", uids);
             if (res instanceof Map) {
                 Object uin = ((Map<Object, Object>) res).get(uid);
-                return uin == null ? 0 : Ref.asLong(uin);
+                long value = uin == null ? 0 : Ref.asLong(uin);
+                if (value != 0) {
+                    if (uinCache.size() > 8192) uinCache.clear();
+                    uinCache.put(uid, value);
+                }
+                return value;
             }
         } catch (Throwable t) {
             L.e("resolveUin", t);
@@ -3652,6 +3781,7 @@ public final class QQClient {
                     friendUid == null ? "" : friendUid, accept,
                     refuseMsg == null ? "" : refuseMsg, reqTime);
             ref.call(buddy, "approvalFriendRequest", req, cb);
+            invalidateFriendCache();
             if (!latch.await(15, TimeUnit.SECONDS)) {
                 r.timedOut = true;
                 r.msg = "approvalFriendRequest timeout";
@@ -3688,6 +3818,7 @@ public final class QQClient {
             Object info = ref.neu("com.tencent.qqnt.kernel.nativeinterface.DelBuddyInfo",
                     uid, false, false);
             ref.call(buddy, "delBuddy", info, cb);
+            invalidateFriendCache();
             if (!latch.await(15, TimeUnit.SECONDS)) {
                 r.timedOut = true;
                 r.msg = "delBuddy timeout";
@@ -3723,8 +3854,14 @@ public final class QQClient {
     }
 
     /** Ordered map uid -> CoreInfo for the current account's complete buddy list. */
+    public void invalidateFriendCache() { friendCoreCache = null; friendCoreAtMs = 0; }
+
     @SuppressWarnings("unchecked")
     public Map<String, Object> getFriendCoreInfos() {
+        Map<String, Object> cached = friendCoreCache;
+        if (cached != null && System.currentTimeMillis() - friendCoreAtMs < FRIEND_CACHE_MS) {
+            return cached;
+        }
         LinkedHashMap<String, Object> out = new LinkedHashMap<>();
         Object buddy = getBuddyService();
         Object profile = getProfileService();
@@ -3766,12 +3903,17 @@ public final class QQClient {
         } catch (Throwable t) {
             L.e("getFriendCoreInfos", t);
         }
+        friendCoreCache = out;
+        friendCoreAtMs = System.currentTimeMillis();
         return out;
     }
 
     /** CoreInfo for any resolvable uin (friend or stranger), or null when QQ has no cached profile. */
     @SuppressWarnings("unchecked")
     public Object getCoreInfo(long uin) {
+        if (uin == 0) return null;
+        CachedCore hit = coreInfoCache.get(uin);
+        if (hit != null && hit.usable()) return hit.value;
         try {
             String uid = resolveUid(uin);
             Object profile = getProfileService();
@@ -3780,7 +3922,10 @@ public final class QQClient {
             uids.add(uid);
             Object raw = ref.call(profile, "getCoreInfo", "", uids);
             if (!(raw instanceof Map)) return null;
-            return ((Map<Object, Object>) raw).get(uid);
+            Object value = ((Map<Object, Object>) raw).get(uid);
+            if (coreInfoCache.size() > 4096) coreInfoCache.clear();
+            coreInfoCache.put(uin, new CachedCore(value));
+            return value;
         } catch (Throwable t) {
             L.e("getCoreInfo " + uin, t);
             return null;

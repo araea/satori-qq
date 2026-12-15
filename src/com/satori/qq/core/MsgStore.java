@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Maps between int32 message_id and QQ NT's (chatType, peer, msgId long, msgSeq).
  *  Also caches uin<->uid learned from received messages (needed to send C2C messages). */
@@ -24,6 +25,9 @@ public final class MsgStore {
         public String content;    // last outbound Satori content, for get after send
         /** true when {@link #content} is a Satori element string (this end sent it), not CQ text. */
         public boolean contentIsElements;
+        /** Derived plain text used by local search; invalidated whenever content changes. */
+        public volatile String plainCache;
+        public volatile String lowerCache;
 
         /** The contact's peer string as QQ's kernel wants it: the uid when known, else the number. */
         public String peer() {
@@ -49,6 +53,17 @@ public final class MsgStore {
 
     private final AtomicInteger seq = new AtomicInteger(1);
     private final int CAP = 4000;
+    /** Cheap read-cache generations: bumped only when the corresponding state really changes. */
+    private final AtomicLong messageVersion =
+            new AtomicLong(1);
+    private final AtomicLong directoryVersion =
+            new AtomicLong(1);
+    private final AtomicLong loginVersion =
+            new AtomicLong(1);
+    private final AtomicLong channelEpoch =
+            new AtomicLong(1);
+    private final Map<String, AtomicLong> channelVersions =
+            new ConcurrentHashMap<>();
     // ring of ids -> Rec
     private final Map<Integer, Rec> byId = new ConcurrentHashMap<>();
     private final ArrayDeque<Integer> order = new ArrayDeque<>();
@@ -70,6 +85,48 @@ public final class MsgStore {
         byId.clear(); byMsgId.clear(); order.clear();
         uin2uid.clear(); uid2uin.clear(); roles.clear();
         resources.clear(); resourceOrder.clear();
+        channelVersions.clear();
+        channelEpoch.incrementAndGet();
+        messageVersion.incrementAndGet();
+        directoryVersion.incrementAndGet();
+        loginVersion.incrementAndGet();
+    }
+
+    public long messageVersion() { return messageVersion.get(); }
+    public long directoryVersion() { return directoryVersion.get(); }
+    public long loginVersion() { return loginVersion.get(); }
+    public void touchMessage() { messageVersion.incrementAndGet(); }
+    public void touchDirectory() { directoryVersion.incrementAndGet(); }
+    public void touchLogin() { loginVersion.incrementAndGet(); }
+    public void touchAll() {
+        messageVersion.incrementAndGet();
+        directoryVersion.incrementAndGet();
+    }
+
+    /** Per-conversation version for history/message read caches. */
+    public long channelVersion(int chatType, long peerUin, String peerUid) {
+        AtomicLong v = channelVersions.get(channelKey(chatType, peerUin, peerUid));
+        long local = v == null ? 0 : v.get();
+        return (channelEpoch.get() << 32) | (local & 0xffffffffL);
+    }
+
+    public long touchChannel(int chatType, long peerUin, String peerUid) {
+        if (channelVersions.size() > 1024) {
+            channelVersions.clear();
+            channelEpoch.incrementAndGet();
+        }
+        long value = channelVersions
+                .computeIfAbsent(channelKey(chatType, peerUin, peerUid),
+                        k -> new AtomicLong())
+                .incrementAndGet();
+        messageVersion.incrementAndGet();
+        return value;
+    }
+
+    private static String channelKey(int chatType, long peerUin, String peerUid) {
+        if (peerUin != 0) return chatType + ":" + peerUin;
+        if (peerUid != null && !peerUid.isEmpty()) return chatType + ":" + peerUid;
+        return chatType + ":0";
     }
 
     public synchronized int put(Rec r) {
@@ -78,7 +135,13 @@ public final class MsgStore {
             Rec old = byId.get(existing);
             if (old != null) {
                 if (r.msgRecord != null) old.msgRecord = r.msgRecord;
-                if (r.content != null && !r.content.isEmpty()) old.content = r.content;
+                if (r.content != null && !r.content.isEmpty()
+                        && (old.content == null || !r.content.equals(old.content))) {
+                    old.content = r.content;
+                    old.contentIsElements = r.contentIsElements;
+                    old.plainCache = null;
+                    old.lowerCache = null;
+                }
                 if (r.senderUin != 0) old.senderUin = r.senderUin;
                 if (r.msgSeq != 0) old.msgSeq = r.msgSeq;
                 if (r.msgTime != 0) old.msgTime = r.msgTime;

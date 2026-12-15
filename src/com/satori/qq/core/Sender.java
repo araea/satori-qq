@@ -171,6 +171,7 @@ final class Sender {
         rec.content = content == null ? "" : content;
         rec.contentIsElements = !rec.content.isEmpty();
         int id = store.put(rec);
+        store.touchChannel(chatType, peerUin, peer);
         JSONObject out = new JSONObject().put("store_id", id);
         if (r.msgId != 0) out.put("message_id", String.valueOf(r.msgId)).put("qq_msg_id", r.msgId);
         else out.put("message_id", id);

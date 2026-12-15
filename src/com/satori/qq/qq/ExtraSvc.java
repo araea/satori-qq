@@ -148,13 +148,13 @@ public final class ExtraSvc {
                     wording[0] = "payload";
                     payload[0] = args[0];
                     latch.countDown();
-                } else {
+                } else if (L.verbose()) {
                     L.i("ExtraSvc " + label + " cb." + cbName + " args="
                             + (args == null ? 0 : args.length));
                 }
                 return defOf(m.getReturnType());
             });
-            L.i("ExtraSvc invoke " + label + " on " + svc.getClass().getName());
+            if (L.verbose()) L.i("ExtraSvc invoke " + label + " on " + svc.getClass().getName());
             // QQ's kernel services are main-thread affine: invoking them from an HTTP worker
             // thread returns immediately but the callback never fires. Post the invocation to the
             // main looper (which returns at once) and keep waiting here on the worker thread.
@@ -163,7 +163,7 @@ public final class ExtraSvc {
                 new Handler(main).post(() -> {
                     try {
                         call.run(svc, cb);
-                        L.i("ExtraSvc dispatched " + label);
+                        if (L.verbose()) L.i("ExtraSvc dispatched " + label);
                     } catch (Throwable t) {
                         L.e("ExtraSvc " + label + " dispatch", t);
                         latch.countDown();
@@ -171,21 +171,23 @@ public final class ExtraSvc {
                 });
             } else {
                 call.run(svc, cb);
-                L.i("ExtraSvc dispatched " + label);
+                if (L.verbose()) L.i("ExtraSvc dispatched " + label);
             }
             if (!latch.await(Math.max(1_000L, timeoutMs), TimeUnit.MILLISECONDS)) {
                 r.timedOut = true;
                 r.msg = label + " timeout";
                 Compat.observe(label, "timeout");
-                L.i("ExtraSvc " + label + " -> timeout");
+                if (L.verbose()) L.i("ExtraSvc " + label + " -> timeout");
                 return r;
             }
             r.code = code.get();
             r.msg = wording[0] == null ? "" : wording[0];
             r.payload = payload[0];
             Compat.observe(label, r.ok() ? "ok" : "failed");
-            L.i("ExtraSvc " + label + " -> " + r.describe()
-                    + (r.payload == null ? "" : " payload=" + r.payload.getClass().getName()));
+            if (L.verbose()) {
+                L.i("ExtraSvc " + label + " -> " + r.describe()
+                        + (r.payload == null ? "" : " payload=" + r.payload.getClass().getName()));
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             r.msg = label + " interrupted";
@@ -652,11 +654,16 @@ public final class ExtraSvc {
             if (uid != null && !uid.isEmpty()) return uid;
         } catch (Throwable ignore) {}
         try {
+            Object member = qq.cachedGroupMember(groupCode, null, uin);
+            if (member != null) {
+                String uid = Ref.asStr(ref.getOrNull(member, "uid"));
+                if (!uid.isEmpty()) return uid;
+            }
             Map<String, Object> members = qq.getAllMembers(groupCode);
             if (members != null) {
-                for (Object member : members.values()) {
-                    if (member != null && Ref.asLong(ref.get(member, "uin")) == uin) {
-                        return Ref.asStr(ref.get(member, "uid"));
+                for (Object candidate : members.values()) {
+                    if (candidate != null && Ref.asLong(ref.get(candidate, "uin")) == uin) {
+                        return Ref.asStr(ref.get(candidate, "uid"));
                     }
                 }
             }
@@ -865,13 +872,21 @@ public final class ExtraSvc {
         return Collections.unmodifiableList(ACTIONS);
     }
 
+    private static volatile Map<String, Spec> actionIndex;
+
     public static Spec find(String name) {
-        if (name == null) return null;
-        for (Spec s : ACTIONS) {
-            if (s.name.equals(name)) return s;
-            for (String a : s.alias) if (a.equals(name)) return s;
+        if (name == null || name.isEmpty()) return null;
+        Map<String, Spec> index = actionIndex;
+        if (index == null) {
+            Map<String, Spec> built = new HashMap<>();
+            for (Spec spec : ACTIONS) {
+                built.put(spec.name, spec);
+                for (String alias : spec.alias) built.put(alias, spec);
+            }
+            index = built;
+            actionIndex = built;
         }
-        return null;
+        return index.get(name);
     }
 
     // ------------------------------------------------------------------ 取参
@@ -1600,7 +1615,7 @@ public final class ExtraSvc {
                     Object media = s.svc("richmedia");
                     s.onMain(() -> {
                         try {
-                            s.ref.call(media, "onlyDownloadFile", contact, one);
+                            s.ref.call(media, "onlyDownloadFile", contact, fileId, one);
                         } catch (Throwable t) {
                             L.e("ExtraSvc group_file_download", t);
                             wait.latch.countDown();
@@ -1643,7 +1658,7 @@ public final class ExtraSvc {
                     if (local == null || !local.isFile())
                         throw new IllegalArgumentException("cannot resolve upload file");
                     String name = p.optString("name", local.getName());
-                    QQClient.TransWait wait = s.qq.newTransWait(name);
+                    QQClient.TransWait wait = s.qq.newTransWait(name, name);
                     Object contact = s.contactOf(p);
                     Object params = s.ref.neu("com.tencent.qqnt.kernel.nativeinterface.UploadGroupFileParams");
                     s.ref.put(params, "fileModelId", 0L);
@@ -1652,6 +1667,7 @@ public final class ExtraSvc {
                     ArrayList<Object> one = new ArrayList<>();
                     one.add(params);
                     Object media = s.svc("richmedia");
+                    long startedSec = System.currentTimeMillis() / 1000L;
                     s.onMain(() -> {
                         try {
                             s.ref.call(media, "onlyUploadFile", contact, one);
@@ -1661,8 +1677,23 @@ public final class ExtraSvc {
                         }
                     });
                     try {
-                        boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
+                        // A real completion notification normally arrives in a few seconds.
+                        // If it does not (some builds omit it for group files), verify by listing
+                        // the group file directory instead of hanging the HTTP request for minutes.
+                        boolean arrived = wait.latch.await(20, TimeUnit.SECONDS);
                         JSONObject out = new JSONObject();
+                        if (!arrived) {
+                            JSONObject listed = null;
+                            try {
+                                listed = s.findGroupFileByName(g, name, startedSec);
+                            } catch (Throwable ignore) {}
+                            if (listed != null) {
+                                out.put("ok", true).put("code", 0).put("msg", "")
+                                        .put("path", listed.optString("fileId", ""))
+                                        .put("file_id", listed.optString("fileId", ""));
+                                arrived = true;
+                            }
+                        }
                         out.put("ok", arrived ? wait.errorCode == 0 : true)
                                 .put("code", (int) wait.errorCode)
                                 .put("msg", wait.errorMessage)
@@ -1747,8 +1778,10 @@ public final class ExtraSvc {
                     s.put(req, "answer", p.optString("answer", ""));
                     s.put(req, "sourceID", p.optInt("source_id", 3999));
                     s.put(req, "sourceSubID", p.optInt("source_sub_id", 0));
-                    return s.call(s.svc("buddy"), OPERATE_CB, "reqToAddFriends",
+                    Result r = s.call(s.svc("buddy"), OPERATE_CB, "reqToAddFriends",
                             (svc2, cb) -> s.ref.call(svc2, "reqToAddFriends", req, cb));
+                    s.qq.invalidateFriendCache();
+                    return r;
                 });
 
         // ------------------------------------------------- 在线文件与临时会话
@@ -1877,7 +1910,14 @@ public final class ExtraSvc {
                     PacketSvc.Result r = packets.sendSso("VisitorSvc.ReqFavorite", pkt);
                     if (r.timedOut || r.ssoRetCode != 0)
                         throw new IllegalStateException("like: " + r.describe());
-                    Map<Integer, Object> resp = Jce.uniResponse(r.body, "RespFavorite");
+                    Map<Integer, Object> resp;
+                    try {
+                        resp = Jce.uniResponse(r.body, "RespFavorite");
+                    } catch (Throwable decodeFailure) {
+                        throw new IllegalStateException("like: WUP decode failed (" + decodeFailure.getMessage()
+                                + ") bodyLen=" + r.body.length + " hex=" + hexHead(r.body, 96)
+                                + " packetLen=" + r.packet.length + " hex=" + hexHead(r.packet, 96));
+                    }
                     Object rh = resp.get(0);
                     long code = -1;
                     String reason = "";
@@ -2014,7 +2054,13 @@ public final class ExtraSvc {
                     }
                     if (changed.length() == 0) {
                         Object detail = s.cachedGroupDetail(g);
-                        if (detail == null) throw new IllegalStateException("group_settings: no cached detail, call group_detail first");
+                        if (detail == null) {
+                            s.call(s.svc("group"), OPERATE_CB, "getGroupDetailInfo",
+                                    (svc2, cb) -> s.ref.call(svc2, "getGroupDetailInfo", g,
+                                            s.groupInfoSource("KDATACARD"), cb));
+                            detail = s.cachedGroupDetail(g);
+                        }
+                        if (detail == null) throw new IllegalStateException("group_settings: no detail for " + g);
                         return s.groupDetailJson(detail).optJSONObject("settings");
                     }
                     s.put(req, "operatorUin", parseUin(s.qq.selfUin()));
@@ -2478,6 +2524,14 @@ public final class ExtraSvc {
         return out;
     }
 
+    private static String hexHead(byte[] bytes, int max) {
+        if (bytes == null) return "";
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(bytes.length, max);
+        for (int i = 0; i < n; i++) sb.append(String.format("%02x", bytes[i] & 0xff));
+        return sb.toString();
+    }
+
     /** 与 JavaScript 的 {@code encodeURI} 相同：保留 URI 结构字符，其余按 UTF-8 百分号编码。 */
     static String encodeUri(String text) {
         final String keep = ";,/?:@&=+$-_.!~*'()#";
@@ -2509,7 +2563,7 @@ public final class ExtraSvc {
             Runnable task = () -> {
                 try {
                     call.run(svc, cb);
-                    L.i("ExtraSvc dispatched " + label);
+                    if (L.verbose()) L.i("ExtraSvc dispatched " + label);
                 } catch (Throwable t) {
                     L.e("ExtraSvc " + label + " dispatch", t);
                 }
@@ -2527,7 +2581,7 @@ public final class ExtraSvc {
         Runnable task = () -> {
             try {
                 call.run();
-                L.i("ExtraSvc dispatched " + label);
+                if (L.verbose()) L.i("ExtraSvc dispatched " + label);
             } catch (Throwable t) {
                 L.e("ExtraSvc " + label + " dispatch", t);
             }
@@ -2578,10 +2632,20 @@ public final class ExtraSvc {
         qq.clearGroupEvents("ext", 0);
         fire(svc("group"), OPERATE_CB, "getGroupExtList",
                 (svc2, cb) -> ref.call(svc2, "getGroupExtList", force, cb));
-        Object payload = qq.takeGroupEvent("ext", 0, 6_000);
+        Object payload = qq.takeGroupEvent("ext", 0, force ? 1_500 : 1_000);
+        boolean stale = false;
+        if (payload == null && force) {
+            qq.clearGroupEvents("ext", 0);
+            fire(svc("group"), OPERATE_CB, "getGroupExtList",
+                    (svc2, cb) -> ref.call(svc2, "getGroupExtList", false, cb));
+            payload = qq.takeGroupEvent("ext", 0, 3_000);
+            stale = payload != null;
+        }
         if (payload == null) return eventTimeout("getGroupExtList");
-        return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+        JSONObject out = new JSONObject().put("ok", true).put("code", 0).put("msg", "")
                 .put("data", Json.reflect(payload));
+        if (stale) out.put("stale", true);
+        return out;
     }
 
     // ------------------------------------------------------------ 群文件搜索
@@ -2735,6 +2799,21 @@ public final class ExtraSvc {
                         .put("ownerMatchCount", Ref.asInt(ref.get(result, "ownerMatchCount")))
                         .put("syncCookie", Ref.asStr(ref.get(result, "syncCookie")))
                         .put("scanned", scanned).put("word", word).put("source", "by_word"));
+    }
+
+    /** Check whether an upload actually landed by listing the group root (used when no notify arrives). */
+    private JSONObject findGroupFileByName(long group, String name, long startedSec) throws Exception {
+        Object listed = listGroupFiles(group, "/", 0, 100);
+        if (!(listed instanceof JSONObject out)) return null;
+        JSONArray items = out.optJSONArray("items");
+        if (items == null) return null;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || !name.equals(item.optString("fileName", ""))) continue;
+            long uploadTime = item.optLong("uploadTime", 0);
+            if (uploadTime == 0 || uploadTime >= startedSec - 2) return item;
+        }
+        return null;
     }
 
     // ------------------------------------------------------------ 群文件列表

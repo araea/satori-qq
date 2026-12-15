@@ -304,8 +304,16 @@ final class GroupOps {
     /** 群聊资料中的「群荣誉/群标识」开关; distinct from member title display. */
     JSONObject honorDisplay(JSONObject p) throws Exception {
         long groupId = group(p);
-        boolean show = p.optBoolean("show", p.optBoolean("enable", true));
         if (groupId == 0) throw ApiError.badRequest("missing group_id");
+        // No show/enable means a pure read (same contract as title_display).
+        if (!p.has("show") && !p.has("enable")) {
+            int flag3 = qq.groupFlagExt3(groupId);
+            return new JSONObject()
+                    .put("guild_id", String.valueOf(groupId))
+                    .put("honor_open", (flag3 & QQClient.HONOR_AIO_FLAG) == 0)
+                    .put("group_flag_ext3", flag3);
+        }
+        boolean show = p.optBoolean("show", p.optBoolean("enable", true));
         int before = qq.groupFlagExt3(groupId);
         ApiError.require(qq.setHonorAioSwitch(groupId, show));
         boolean localUpdated = qq.callHonorAioService(groupId, show);

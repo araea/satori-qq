@@ -18,20 +18,38 @@ final class Directory {
      * 大群的成员 JSON 重建一次要几十到上百毫秒（1592 人的群约 23KB）。成员表与成员资料的
      * 版本号没变、又没要求 refresh 时，直接复用同一份数组；Json.page 只读不写，可以安全共享。
      */
-    private static final long MEMBER_PAGE_TTL_MS = 5_000L;
+    private static final long MEMBER_PAGE_TTL_MS = 10 * 60_000L;
     private final Map<Long, MemberPage> memberPages = new ConcurrentHashMap<>();
+    private volatile JSONArray guildListCache;
+    private volatile long guildListVersion = -1;
+    private volatile long guildListDirVersion = -1;
+    private volatile long guildListAt;
+    private volatile JSONArray guildsCache;
+    private volatile long guildsVersion = -1;
+    private volatile long guildsDirVersion = -1;
+    private volatile long guildsAt;
+    private volatile JSONArray rawFriendsCache;
+    private volatile long rawFriendsAt;
+    private volatile long rawFriendsDirVersion = -1;
+    private volatile JSONArray friendsCache;
+    private volatile long friendsAt;
+    private volatile long friendsDirVersion = -1;
+    private static final long DIRECTORY_TTL_MS = 10_000L;
 
     private static final class MemberPage {
         final JSONArray data;
-        final long epoch;
+        final long version;
+        final long dirVersion;
         final long at;
-        MemberPage(JSONArray data, long epoch) {
+        MemberPage(JSONArray data, long version, long dirVersion) {
             this.data = data;
-            this.epoch = epoch;
+            this.version = version;
+            this.dirVersion = dirVersion;
             this.at = System.currentTimeMillis();
         }
-        boolean usable(long currentEpoch) {
-            return epoch == currentEpoch && System.currentTimeMillis() - at < MEMBER_PAGE_TTL_MS;
+        boolean usable(long currentVersion, long currentDir) {
+            return version == currentVersion && dirVersion == currentDir
+                    && System.currentTimeMillis() - at < MEMBER_PAGE_TTL_MS;
         }
     }
 
@@ -43,6 +61,16 @@ final class Directory {
     void reset() {
         groupNames.clear();
         memberPages.clear();
+        guildListCache = null;
+        guildListVersion = -1;
+        guildListDirVersion = -1;
+        guildsCache = null;
+        guildsVersion = -1;
+        guildsDirVersion = -1;
+        rawFriendsCache = null;
+        rawFriendsDirVersion = -1;
+        friendsCache = null;
+        friendsDirVersion = -1;
     }
 
     void rememberGroup(long groupId, String name) {
@@ -140,6 +168,14 @@ final class Directory {
         String uid = uidOf(uin);
         if (!uid.isEmpty()) return uid;
         if (groupId != 0) {
+            Object cached = qq.cachedGroupMember(groupId, null, uin);
+            if (cached != null) {
+                String found = Ref.asStr(qq.ref.getOrNull(cached, "uid"));
+                if (!found.isEmpty()) {
+                    store.learnUid(uin, found);
+                    return found;
+                }
+            }
             Map<String, Object> members = qq.getAllMembers(groupId);
             if (members != null) {
                 for (Object member : members.values()) {
@@ -184,6 +220,14 @@ final class Directory {
     // ------------------------------------------------------------------ kernel readers
 
     private JSONArray groupList() {
+        long version = qq.groupVersion();
+        long dirVersion = store.directoryVersion();
+        long now = System.currentTimeMillis();
+        JSONArray cached = guildListCache;
+        if (cached != null && guildListVersion == version && guildListDirVersion == dirVersion
+                && now - guildListAt < DIRECTORY_TTL_MS) {
+            return cached;
+        }
         JSONArray arr = new JSONArray();
         for (Object info : qq.getGroupList()) {
             try {
@@ -200,10 +244,18 @@ final class Directory {
                 // 单个群读不出来不拖累整张表
             }
         }
+        guildListCache = arr;
+        guildListVersion = version;
+        guildListDirVersion = dirVersion;
+        guildListAt = now;
         return arr;
     }
 
     private JSONArray friendList() throws Exception {
+        long now = System.currentTimeMillis();
+        long dirVersion = store.directoryVersion();
+        JSONArray cached = rawFriendsCache;
+        if (cached != null && rawFriendsDirVersion == dirVersion && now - rawFriendsAt < 30_000L) return cached;
         JSONArray arr = new JSONArray();
         for (Map.Entry<String, Object> entry : qq.getFriendCoreInfos().entrySet()) {
             Object info = entry.getValue();
@@ -216,6 +268,9 @@ final class Directory {
                     .put("nickname", Ref.asStr(qq.ref.get(info, "nick")))
                     .put("remark", Ref.asStr(qq.ref.get(info, "remark"))));
         }
+        rawFriendsCache = arr;
+        rawFriendsAt = now;
+        rawFriendsDirVersion = dirVersion;
         return arr;
     }
 
@@ -270,7 +325,13 @@ final class Directory {
         Map<String, Object> members = qq.getAllMembers(groupId, refresh);
         if (members == null) throw ApiError.failed("cannot fetch group members");
         JSONArray arr = new JSONArray();
-        for (Object member : members.values()) arr.put(memberJson(groupId, member));
+        for (Object member : members.values()) {
+            if (member == null) continue;
+            if (Ref.asBool(qq.ref.getOrNull(member, "isDelete"))) continue;
+            long uin = Ref.asLong(qq.ref.getOrNull(member, "uin"));
+            if (uin == 0) continue;
+            arr.put(memberJson(groupId, member));
+        }
         return arr;
     }
 
@@ -339,12 +400,22 @@ final class Directory {
     }
 
     JSONArray guilds() throws Exception {
+        long version = qq.groupVersion();
+        long dirVersion = store.directoryVersion();
+        long now = System.currentTimeMillis();
+        JSONArray cached = guildsCache;
+        if (cached != null && guildsVersion == version && guildsDirVersion == dirVersion
+                && now - guildsAt < DIRECTORY_TTL_MS) return cached;
         JSONArray src = groupList();
         JSONArray data = new JSONArray();
         for (int i = 0; i < src.length(); i++) {
             JSONObject g = src.optJSONObject(i);
             if (g != null) data.put(guildOf(g));
         }
+        guildsCache = data;
+        guildsVersion = version;
+        guildsDirVersion = dirVersion;
+        guildsAt = now;
         return data;
     }
 
@@ -402,19 +473,22 @@ final class Directory {
     JSONArray members(JSONObject p) throws Exception {
         long groupId = guildId(p);
         boolean refresh = p.optBoolean("refresh", false) && p.optString("next", "").isEmpty();
-        long epoch = qq.memberEpoch(groupId);
+        long version = qq.memberVersion(groupId);
+        long dirVersion = store.directoryVersion();
         if (!refresh) {
             MemberPage cached = memberPages.get(groupId);
-            if (cached != null && cached.usable(epoch)) return cached.data;
+            if (cached != null && cached.usable(version, dirVersion)) return cached.data;
         }
         JSONArray src = groupMemberList(groupId, refresh);
+        version = qq.memberVersion(groupId);
+        dirVersion = store.directoryVersion();
         JSONArray data = new JSONArray();
         for (int i = 0; i < src.length(); i++) {
             JSONObject m = src.optJSONObject(i);
             if (m != null) data.put(memberShape(m));
         }
         if (memberPages.size() < 64 || memberPages.containsKey(groupId)) {
-            memberPages.put(groupId, new MemberPage(data, epoch));
+            memberPages.put(groupId, new MemberPage(data, version, dirVersion));
         }
         return data;
     }
@@ -453,6 +527,13 @@ final class Directory {
     }
 
     JSONArray friends() throws Exception {
+        long now = System.currentTimeMillis();
+        long dirVersion = store.directoryVersion();
+        JSONArray cached = friendsCache;
+        if (cached != null && friendsDirVersion == dirVersion && now - friendsAt < 15_000L
+                && cached.length() > 0) {
+            return cached;
+        }
         JSONArray src = friendList();
         JSONArray data = new JSONArray();
         for (int i = 0; i < src.length(); i++) {
@@ -461,6 +542,9 @@ final class Directory {
             JSONObject user = Codec.user(f.optLong("user_id"), f.optString("nickname"), f.optString("remark"));
             data.put(new JSONObject().put("user", user).put("nick", f.optString("remark")));
         }
+        friendsCache = data;
+        friendsAt = now;
+        friendsDirVersion = dirVersion;
         return data;
     }
 }

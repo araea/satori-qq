@@ -36,6 +36,7 @@ final class Monitor {
     private final Events events;
     private final OutboundGate gate;
     private final Inbound inbound;
+    private final MsgStore store;
     private final Runnable clearAccountState;
     private volatile HttpServer server;
     private volatile StatusNotice notice;
@@ -61,13 +62,14 @@ final class Monitor {
     private volatile String nameGuard = "idle";
 
     Monitor(Cfg cfg, QQClient qq, Identity identity, Events events, OutboundGate gate, Inbound inbound,
-            Runnable clearAccountState) {
+            MsgStore store, Runnable clearAccountState) {
         this.cfg = cfg;
         this.qq = qq;
         this.identity = identity;
         this.events = events;
         this.gate = gate;
         this.inbound = inbound;
+        this.store = store;
         this.clearAccountState = clearAccountState;
     }
 
@@ -232,6 +234,7 @@ final class Monitor {
                 qq.sustainKernel(cfg.kernelForeground && online && events.hasClients());
                 long now = System.currentTimeMillis();
                 if (online != previous) {
+                    store.touchLogin();
                     gate.onlineSince(online ? now : 0);
                     // 踢线台账里的 up=<秒> 就是从这里来的：一条踢线是「登录后多久」被推下来的，
                     // 是判周期还是事件驱动的唯一线索。
@@ -288,6 +291,7 @@ final class Monitor {
             advertisedUin = uin;
             pendingUin = 0;
             pendingUinTicks = 0;
+            store.touchLogin();
             events.accountChanged(clearAccountState);
         } catch (Throwable t) {
             L.e("trackLoginChange", t);

@@ -432,6 +432,7 @@ final class Events {
         try {
             emit(Notices.recall(identity.selfUin(), System.currentTimeMillis() / 1000, group, peer, user,
                     operator, storeId, qqMsgId));
+            store.touchChannel(group ? QQClient.CT_GROUP : QQClient.CT_C2C, peer, "");
         } catch (Throwable t) {
             L.e("emitRecall", t);
         }

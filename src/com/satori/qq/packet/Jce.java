@@ -208,21 +208,59 @@ public final class Jce {
         return out;
     }
 
-    /** 拆回包：去掉长度头（有的话），取 sBuffer 里 {@code key} 那个结构体的字段；没有就取第一个。 */
+    /**
+     * 拆回包：去掉长度头（有的话），取 sBuffer 里 {@code key} 那个结构体的字段；没有就取第一个。
+     *
+     * <p>QQ 的 WUP 回包长度头并不总是一个口径：有的版本包含 4 字节头本身，有的不包含，还有
+     * 通道已经剥掉头的情况。结构体值也偶尔被服务端写成字符串形态。这里逐个候选试并接受两种
+     * 字节形态，避免一个长度字段把整条回包判死。</p>
+     */
     @SuppressWarnings("unchecked")
     public static Map<Integer, Object> uniResponse(byte[] raw, String key) {
         if (raw == null || raw.length < 4) throw new IllegalArgumentException("empty WUP reply");
-        // 通常带 4 字节长度头；万一通道已经替我们剥掉了，就按原样解。
-        int len = ((raw[0] & 0xFF) << 24) | ((raw[1] & 0xFF) << 16) | ((raw[2] & 0xFF) << 8) | (raw[3] & 0xFF);
-        byte[] pkt = len == raw.length ? Arrays.copyOfRange(raw, 4, raw.length) : raw;
-        Object sBuffer = read(pkt).get(7);
-        if (!(sBuffer instanceof byte[] buf)) throw new IllegalArgumentException("WUP reply without sBuffer");
-        Object map = read(buf).get(0);
-        if (!(map instanceof Map<?, ?> m) || m.isEmpty()) throw new IllegalArgumentException("WUP reply sBuffer empty");
-        Object v = m.containsKey(key) ? m.get(key) : m.values().iterator().next();
-        if (!(v instanceof byte[] struct)) throw new IllegalArgumentException("WUP reply value is not bytes");
-        Object top = read(struct).get(0);
-        if (!(top instanceof Map)) throw new IllegalArgumentException("WUP reply struct missing");
-        return (Map<Integer, Object>) top;
+        String lastProblem = "";
+        int[] starts = raw.length >= 4 ? new int[]{0, 4} : new int[]{0};
+        for (int start : starts) {
+            if (start >= raw.length) continue;
+            Object outer;
+            try { outer = read(Arrays.copyOfRange(raw, start, raw.length)); }
+            catch (Throwable badFrame) { lastProblem = String.valueOf(badFrame); continue; }
+            if (!(outer instanceof Map<?, ?> outerMap)) continue;
+            Object sBuffer = outerMap.get(7);
+            byte[] buf = asBytes(sBuffer);
+            if (buf == null) { lastProblem = "sBuffer is " + typeOf(sBuffer); continue; }
+            Object map;
+            try { map = read(buf).get(0); }
+            catch (Throwable badBuffer) { lastProblem = String.valueOf(badBuffer); continue; }
+            if (!(map instanceof Map<?, ?> m) || m.isEmpty()) {
+                lastProblem = "sBuffer empty"; continue;
+            }
+            Object v = m.containsKey(key) ? m.get(key) : m.values().iterator().next();
+            byte[] struct = asBytes(v);
+            if (struct == null) {
+                lastProblem = "value is " + typeOf(v);
+                continue;
+            }
+            Object top;
+            try { top = read(struct).get(0); }
+            catch (Throwable badStruct) { lastProblem = String.valueOf(badStruct); continue; }
+            if (top instanceof Map) return (Map<Integer, Object>) top;
+            lastProblem = "struct is " + typeOf(top);
+        }
+        throw new IllegalArgumentException("WUP reply decode failed: "
+                + (lastProblem.isEmpty() ? "missing sBuffer" : lastProblem));
+    }
+
+    private static byte[] asBytes(Object value) {
+        if (value instanceof byte[] bytes) return bytes;
+        if (value instanceof String text) {
+            // A bytes field encoded through JCE string types: recover the binary payload when possible.
+            try { return text.getBytes(StandardCharsets.UTF_8); } catch (Throwable ignore) { return null; }
+        }
+        return null;
+    }
+
+    private static String typeOf(Object value) {
+        return value == null ? "null" : value.getClass().getSimpleName();
     }
 }

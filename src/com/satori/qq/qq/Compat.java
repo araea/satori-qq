@@ -209,6 +209,93 @@ public final class Compat {
             {"com.tencent.qqnt.kernel.nativeinterface.QQNTWrapperUtil$CppProxy", "copyFile", "2"},
     };
 
+
+    /**
+     * 关键内核服务方法：按「接口名 + 方法名 + 参数个数」核对。类本身在、方法被改名或参数变了
+     * 是最容易静默坏掉的一层；例如 9.5.0 的 onlyDownloadFile 是 3 参，调用方少传一个只会
+     * 在动作真正执行时抛 NoSuchMethodError。这里一次性静态核对，升级后第一眼就能看到。
+     */
+    private static final String[][] METHODS = {
+            // IKernelMsgService
+            {"IKernelMsgService", "addKernelMsgListener", "1"},
+            {"IKernelMsgService", "sendMsg", "5"},
+            {"IKernelMsgService", "generateMsgUniqueId", "2"},
+            {"IKernelMsgService", "getMsgs", "5"},
+            {"IKernelMsgService", "getMsgsBySeqAndCount", "6"},
+            {"IKernelMsgService", "getMsgsByMsgId", "3"},
+            {"IKernelMsgService", "getMsgsIncludeSelf", "5"},
+            {"IKernelMsgService", "getLatestDbMsgs", "3"},
+            {"IKernelMsgService", "getAioFirstViewLatestMsgs", "3"},
+            {"IKernelMsgService", "getLastMessageList", "2"},
+            {"IKernelMsgService", "queryMsgsWithFilterEx", "5"},
+            {"IKernelMsgService", "recallMsg", "3"},
+            {"IKernelMsgService", "forwardMsg", "5"},
+            {"IKernelMsgService", "multiForwardMsg", "4"},
+            {"IKernelMsgService", "getMultiMsg", "4"},
+            {"IKernelMsgService", "fetchLongMsg", "2"},
+            {"IKernelMsgService", "downloadRichMedia", "1"},
+            {"IKernelMsgService", "translatePtt2Text", "4"},
+            {"IKernelMsgService", "setMsgRead", "2"},
+            {"IKernelMsgService", "setMsgEmojiLikes", "6"},
+            {"IKernelMsgService", "getMsgEmojiLikesList", "8"},
+            {"IKernelMsgService", "sendShowInputStatusReq", "4"},
+            {"IKernelMsgService", "setStatus", "2"},
+            {"IKernelMsgService", "getMsgAbstract", "3"},
+            {"IKernelMsgService", "reeditRecallMsg", "3"},
+            {"IKernelMsgService", "clickInlineKeyboardButton", "2"},
+            // IKernelSearchService
+            {"IKernelSearchService", "searchMsgWithKeywords", "3"},
+            {"IKernelSearchService", "searchChatsWithKeywords", "4"},
+            {"IKernelSearchService", "searchMoreMsgWithKeywords", "1"},
+            {"IKernelSearchService", "searchMoreChatsWithKeywords", "1"},
+            {"IKernelSearchService", "cancelSearchMsgWithKeywords", "3"},
+            // IKernelRichMediaService
+            {"IKernelRichMediaService", "onlyDownloadFile", "3"},
+            {"IKernelRichMediaService", "onlyUploadFile", "2"},
+            {"IKernelRichMediaService", "getGroupFileList", "2"},
+            {"IKernelRichMediaService", "getGroupFileInfo", "3"},
+            {"IKernelRichMediaService", "searchGroupFile", "3"},
+            {"IKernelRichMediaService", "searchMoreGroupFile", "1"},
+            {"IKernelRichMediaService", "searchGroupFileByWord", "6"},
+            {"IKernelRichMediaService", "batchGetGroupFileCount", "2"},
+            {"IKernelRichMediaService", "createGroupFolder", "3"},
+            {"IKernelRichMediaService", "deleteGroupFolder", "3"},
+            {"IKernelRichMediaService", "deleteGroupFile", "4"},
+            {"IKernelRichMediaService", "renameGroupFile", "6"},
+            {"IKernelRichMediaService", "moveGroupFile", "6"},
+            {"IKernelRichMediaService", "transGroupFile", "3"},
+            {"IKernelRichMediaService", "getVideoPlayUrlV2", "6"},
+            // IKernelGroupService
+            {"IKernelGroupService", "addKernelGroupListener", "1"},
+            {"IKernelGroupService", "getAllMemberList", "3"},
+            {"IKernelGroupService", "getGroupList", "2"},
+            {"IKernelGroupService", "kickMember", "5"},
+            {"IKernelGroupService", "setMemberShutUp", "3"},
+            {"IKernelGroupService", "modifyMemberCardName", "4"},
+            {"IKernelGroupService", "modifyMemberRole", "4"},
+            {"IKernelGroupService", "modifyGroupName", "4"},
+            {"IKernelGroupService", "modifyGroupDetailInfoV2", "3"},
+            {"IKernelGroupService", "getGroupDetailInfo", "3"},
+            {"IKernelGroupService", "batchQueryCachedGroupDetailInfo", "2"},
+            {"IKernelGroupService", "getGroupExtList", "2"},
+            {"IKernelGroupService", "getGroupShutUpMemberList", "2"},
+            {"IKernelGroupService", "getGroupMemberLevelInfo", "2"},
+            {"IKernelGroupService", "getIdentityList", "3"},
+            {"IKernelGroupService", "setIdentityTitleInfo", "2"},
+            {"IKernelGroupService", "setGroupIdentityLevelInfo", "2"},
+            {"IKernelGroupService", "getJoinGroupLink", "2"},
+            {"IKernelGroupService", "publishGroupBulletin", "4"},
+            {"IKernelGroupService", "deleteGroupBulletin", "4"},
+            {"IKernelGroupService", "uploadGroupBulletinPic", "4"},
+            {"IKernelGroupService", "operateSysNotify", "3"},
+            {"IKernelGroupService", "destroyGroupV2", "2"},
+            {"IKernelGroupService", "transferGroupV2", "4"},
+            {"IKernelGroupService", "setGroupMsgMask", "3"},
+            {"IKernelGroupService", "getGroupRemainAtTimes", "2"},
+            {"IKernelGroupService", "setTop", "3"},
+            {"IKernelGroupService", "setHeader", "3"},
+    };
+
     /** 静态自检：类在不在、字段在不在、回调形状对不对。不发任何内核请求。 */
     public static JSONObject audit(Ref ref, String qqVersion) throws Exception {        JSONObject out = new JSONObject();
         JSONArray missing = new JSONArray();
@@ -256,6 +343,16 @@ public final class Compat {
                     .put("name", entry[0] + "." + entry[1].split("\\|")[0]));
         }
         JSONObject qqSide = new JSONObject().put("ok", ok).put("total", QQ_SIDE.length);
+
+        ok = 0;
+        for (String[] entry : METHODS) {
+            Class<?> cls = ref.clsOrNull(NS + entry[0]);
+            int argc = Integer.parseInt(entry[2]);
+            if (cls != null && hasMethod(cls, entry[1], argc)) { ok++; continue; }
+            missing.put(new JSONObject().put("kind", "method")
+                    .put("name", entry[0] + "." + entry[1]).put("detail", "needs " + argc + " args"));
+        }
+        JSONObject methods = new JSONObject().put("ok", ok).put("total", METHODS.length);
 
         int lifecycleOk = 0;
         for (String method : new String[]{"switchToFront", "switchToBackGround"}) {
@@ -315,18 +412,20 @@ public final class Compat {
 
 
         int total = TYPES.length + SERVICES.length + STRUCT_FIELDS.length + CALLBACKS.length
-                + QQ_SIDE.length + 4;
+                + QQ_SIDE.length + METHODS.length + 4;
         out.put("qq_version", qqVersion == null ? "" : qqVersion);
         out.put("checked_epoch_ms", System.currentTimeMillis());
         out.put("ok", missing.length() == 0);
         out.put("passed", types.optInt("ok") + services.optInt("ok") + structs.optInt("ok")
-                + callbacks.optInt("ok") + qqSide.optInt("ok") + lifecycleOk + pskey.optInt("ok"));
+                + callbacks.optInt("ok") + qqSide.optInt("ok") + methods.optInt("ok")
+                + lifecycleOk + pskey.optInt("ok"));
         out.put("total", total);
         out.put("types", types);
         out.put("services", services);
         out.put("structs", structs);
         out.put("callbacks", callbacks);
         out.put("qq_side", qqSide);
+        out.put("methods", methods);
         out.put("lifecycle", new JSONObject().put("ok", lifecycleOk).put("total", 3));
         out.put("pskey", pskey);
         out.put("missing", missing);

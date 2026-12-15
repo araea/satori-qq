@@ -64,7 +64,10 @@ public final class HubHttpTest {
         check("kernel_offline".equals(new JSONObject(body(offline)).optString("code")), "kernel_offline code");
         check(offline.extraHeaders == null || !offline.extraHeaders.containsKey("Retry-After"), "no promise, no Retry-After");
         // 能力声明与 login.features 同源：标准方法一一对应，限额写明。
-        JSONObject caps = new JSONObject(body(http("POST", "/v1/internal/capabilities", "s3cret")));
+        HttpServer.HttpResult capsFirst = http("POST", "/v1/internal/capabilities", "s3cret");
+        HttpServer.HttpResult capsSecond = http("POST", "/v1/internal/capabilities", "s3cret");
+        check(capsFirst == capsSecond, "read response cache serves the same serialized result");
+        JSONObject caps = new JSONObject(body(capsFirst));
         check("satori-qq".equals(caps.optString("adapter")) && "red".equals(caps.optString("platform")), "capabilities names the adapter");
         check(caps.getJSONArray("standard_methods").length() > 20, "capabilities lists the standard methods");
         check(caps.getJSONObject("limits").getLong("upload_bytes") == HttpServer.MAX_UPLOAD_BYTES, "capabilities states the upload limit");

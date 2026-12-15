@@ -5,8 +5,10 @@ import com.satori.qq.L;
 import com.satori.qq.net.HttpServer;
 import com.satori.qq.net.HttpServer.HttpReq;
 import com.satori.qq.net.HttpServer.HttpResult;
+import com.satori.qq.qq.ExtraSvc;
 import com.satori.qq.qq.Media;
 import com.satori.qq.qq.QQClient;
+import com.satori.qq.satori.Codec;
 import com.satori.qq.satori.Multipart;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -24,6 +26,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -89,12 +93,37 @@ final class HttpRoutes {
             if (method.startsWith("meta/")) throw ApiError.unsupported(method);
             checkLoginHeaders(req);
             if ("upload.create".equals(method)) return json(upload(req));
-            if (method.startsWith("internal/")) {
-                return json(paginate(req, dispatcher.internal(method.substring("internal/".length()), internalBody(req))));
+
+            boolean internal = method.startsWith("internal/");
+            String rawAction = internal ? method.substring("internal/".length()) : method;
+            String action = policyName(internal, rawAction);
+            JSONObject params = internal ? internalBody(req) : body(req);
+            boolean multipart = internal && req.header("content-type").toLowerCase(Locale.ROOT)
+                    .startsWith("multipart/form-data");
+            Policy policy = multipart ? NO_CACHE : policy(internal, action, params);
+            if (policy.cache && !internal && !"login.get".equals(action) && !qq.isOnline()) {
+                policy = NO_CACHE;
             }
-            JSONObject body = body(req);
-            if (OutboundGuard.isMutation(method)) return json(gate.guarded(method, () -> dispatcher.call(method, body)));
-            return json(dispatcher.call(method, body));
+            String cacheKey = null;
+            if (policy.cache) {
+                cacheKey = CacheKey(method, req.header("satori-pagination"), req.body);
+                HttpResult hit = cacheGet(cacheKey, policy);
+                if (hit != null) return hit;
+            }
+            Object data;
+            if (internal) {
+                data = dispatcher.internal(rawAction, params);
+            } else if (OutboundGuard.isMutation(method)) {
+                data = gate.guarded(method, () -> dispatcher.call(method, params));
+            } else {
+                data = dispatcher.call(method, params);
+            }
+            HttpResult result = json(paginate(req, data));
+            if (result.status == 200) {
+                if (policy.cache && cacheableBody(result.body)) cachePut(cacheKey, result, policy);
+                else if (mutates(internal, action, params)) store.touchAll();
+            }
+            return result;
         } catch (ApiError e) {
             Map<String, String> extra = e.retryAfter > 0 ? Map.of("Retry-After", String.valueOf(e.retryAfter)) : null;
             return HttpResult.error(e.http(), e.slug, e.getMessage(), extra);
@@ -107,6 +136,202 @@ final class HttpRoutes {
             L.e("http " + req.method + " " + req.path, t);
             return HttpResult.error(500, String.valueOf(t));
         }
+    }
+
+    // ------------------------------------------------------------------ 读接口响应缓存
+    //
+    // 读接口的重复调用（客户端写元数据、翻同一页历史、轮询目录）占本机流量的绝大部分。
+    // 这里缓存最终序列化好的 JSON 字节，不重新转换、不重进内核；失效不是模糊的 TTL：
+    // 消息/目录/登录各自有版本号，任何真实变更或写动作都会把对应版本推进一格。
+
+    private static final int CACHE_MAX_ENTRIES = 512;
+    private static final long CACHE_MAX_BYTES = 32L * 1024 * 1024;
+    private static final long CACHE_MAX_BODY = 1L * 1024 * 1024;
+
+    private static final class Policy {
+        final boolean cache;
+        final long ttlMs;
+        final long version;
+        Policy(boolean cache, long ttlMs, long version) {
+            this.cache = cache; this.ttlMs = ttlMs; this.version = version;
+        }
+    }
+
+    private static final Policy NO_CACHE = new Policy(false, 0, 0);
+
+    private static final class Cached {
+        final HttpResult result;
+        final long version;
+        final long expiresAt;
+        final long at;
+        Cached(HttpResult result, long version, long ttlMs) {
+            this.result = result;
+            this.version = version;
+            this.at = System.currentTimeMillis();
+            this.expiresAt = ttlMs >= Long.MAX_VALUE / 2 ? Long.MAX_VALUE : at + ttlMs;
+        }
+    }
+
+    private final ConcurrentHashMap<String, Cached> cache =
+            new ConcurrentHashMap<>();
+    private final AtomicLong cacheBytes =
+            new AtomicLong();
+
+    private static String CacheKey(String method, String pagination, byte[] body) {
+        String raw;
+        try { raw = new String(body, StandardCharsets.UTF_8); }
+        catch (Throwable t) { raw = ""; }
+        return method + '\0' + (pagination == null ? "" : pagination) + '\0' + raw;
+    }
+
+    private HttpResult cacheGet(String key, Policy policy) {
+        Cached hit = cache.get(key);
+        if (hit == null) return null;
+        long now = System.currentTimeMillis();
+        if (hit.version != policy.version || now >= hit.expiresAt) {
+            if (cache.remove(key, hit)) cacheBytes.addAndGet(-hit.result.body.length);
+            return null;
+        }
+        return hit.result;
+    }
+
+    private void cachePut(String key, HttpResult result, Policy policy) {
+        if (key == null || result == null || result.body.length > CACHE_MAX_BODY) return;
+        if (cache.size() >= CACHE_MAX_ENTRIES || cacheBytes.get() > CACHE_MAX_BYTES) {
+            long now = System.currentTimeMillis();
+            for (Map.Entry<String, Cached> e : cache.entrySet()) {
+                Cached c = e.getValue();
+                if (now >= c.expiresAt || cache.size() >= CACHE_MAX_ENTRIES) {
+                    if (cache.remove(e.getKey(), c)) cacheBytes.addAndGet(-c.result.body.length);
+                    if (cache.size() < CACHE_MAX_ENTRIES / 2) break;
+                }
+            }
+            if (cacheBytes.get() > CACHE_MAX_BYTES) {
+                for (String k : cache.keySet()) {
+                    Cached c = cache.remove(k);
+                    if (c != null) cacheBytes.addAndGet(-c.result.body.length);
+                }
+            }
+        }
+        Cached old = cache.put(key, new Cached(result, policy.version, policy.ttlMs));
+        if (old != null) cacheBytes.addAndGet(-old.result.body.length);
+        cacheBytes.addAndGet(result.body.length);
+    }
+
+    private static boolean cacheableBody(byte[] body) {
+        if (body == null || body.length == 0) return false;
+        byte first = body[0];
+        return first == '{' || first == '[';
+    }
+
+    private static String policyName(boolean internal, String raw) {
+        if (!internal) return raw;
+        String name = raw == null ? "" : raw;
+        String prefix = Identity.PLATFORM + "/";
+        if (name.startsWith(prefix)) {
+            int slash = name.indexOf('/', prefix.length());
+            if (slash > 0) name = name.substring(slash + 1);
+        }
+        if (name.startsWith("_api/")) name = name.substring(5);
+        if (name.startsWith("/")) name = name.substring(1);
+        return Dispatcher.snakeCase(name.trim());
+    }
+
+    private long messageVersionFor(JSONObject p) {
+        String ch = p.optString("channel_id", "");
+        if (ch.isEmpty()) {
+            long g = p.optLong("guild_id", 0);
+            if (g == 0) g = Ids.parse(p.optString("guild_id", ""));
+            if (g != 0) return store.channelVersion(QQClient.CT_GROUP, g, "");
+            return store.messageVersion();
+        }
+        long peer = Codec.channelPeer(ch);
+        if (peer == 0) return store.messageVersion();
+        int chatType = Codec.isPrivateChannel(ch) ? QQClient.CT_C2C : QQClient.CT_GROUP;
+        return store.channelVersion(chatType, peer, "");
+    }
+
+    private Policy policy(boolean internal, String name, JSONObject p) {
+        if (internal) {
+            if (name.equals("call") || name.equals("status") || name.equals("stealth")
+                    || name.equals("search_probe") || name.equals("request_list")) return NO_CACHE;
+            if (name.equals("capabilities") || name.equals("help")) return new Policy(true, 300_000L, 0);
+            if (name.equals("version")) return new Policy(true, 60_000L, 0);
+            if (name.equals("compat") || name.equals("selftest")) {
+                if (p.optBoolean("force", false)) return NO_CACHE;
+                return new Policy(true, 1_000L, store.directoryVersion());
+            }
+            if (name.equals("message_search")) {
+                if (p.optBoolean("refresh", false)) return NO_CACHE;
+                return new Policy(true, 5_000L, messageVersionFor(p));
+            }
+            if (name.equals("message_context") || name.equals("chat_screenshot")
+                    || name.equals("get_forward") || name.equals("voice_to_text")) {
+                return new Policy(true, 5_000L, messageVersionFor(p));
+            }
+            if (name.equals("reaction_summary")) {
+                return new Policy(true, 2_000L, messageVersionFor(p));
+            }
+            if (name.equals("title_display") || name.equals("honor_display")) {
+                if (p.has("show") || p.has("enable")) return NO_CACHE;
+                return new Policy(true, 5_000L, store.directoryVersion());
+            }
+            if (name.equals("group_settings")) {
+                // Without any write key this is a read of the cached detail.
+                for (String writeKey : new String[]{"join", "add_option", "question", "answer",
+                        "allow_invite", "searchable", "search_by_name", "search_by_code",
+                        "msg_limit", "intro"}) {
+                    if (p.has(writeKey)) return NO_CACHE;
+                }
+                return new Policy(true, 5_000L, store.directoryVersion());
+            }
+            ExtraSvc.Spec spec = ExtraSvc.find(name);
+            if (spec != null) {
+                if (spec.write) return NO_CACHE;
+                if (p.optBoolean("force", false) || p.optBoolean("refresh", false)) return NO_CACHE;
+                if ("group_detail".equals(name) && p.optBoolean("refresh", false)) return NO_CACHE;
+                long ttl = ("group_essence_list".equals(name) || "group_bulletin_get".equals(name)
+                        || "group_honor".equals(name) || "fav_emoji_list".equals(name)
+                        || "group_essence_latest".equals(name) || "pskey".equals(name))
+                        ? 2_000L : 5_000L;
+                return new Policy(true, ttl, store.directoryVersion());
+            }
+            if (Capabilities.isReadAction(name)) return new Policy(true, 5_000L, store.directoryVersion());
+            return NO_CACHE;
+        }
+        switch (name) {
+            case "login.get":
+                return new Policy(true, 1_500L, store.loginVersion());
+            case "message.list":
+            case "message.get":
+            case "reaction.list":
+                return new Policy(true, 5_000L, messageVersionFor(p));
+            case "channel.get":
+            case "channel.list":
+            case "guild.get":
+            case "guild.list":
+            case "guild.member.get":
+            case "guild.member.list":
+            case "guild.member.role.list":
+            case "guild.role.list":
+            case "user.channel.create":
+            case "user.get":
+            case "friend.list":
+                if (p.optBoolean("refresh", false)) return NO_CACHE;
+                return new Policy(true, 8_000L, store.directoryVersion());
+            default:
+                return NO_CACHE;
+        }
+    }
+
+    private static boolean mutates(boolean internal, String name, JSONObject params) {
+        if (internal) {
+            if ("call".equals(name) && params != null) {
+                return Capabilities.isWriteAction(params.optString("action", "").trim());
+            }
+            return Capabilities.isWriteAction(name);
+        }
+        return OutboundGuard.isMutation(name);
     }
 
     private static HttpResult json(Object data) {

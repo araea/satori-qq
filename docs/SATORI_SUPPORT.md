@@ -1,6 +1,6 @@
 # Satori v1 接口
 
-列出 QQ 9.3.95（NT）已核验的接口、事件与消息元素。
+列出 QQ 9.5.0（NT）已核验的接口、事件与消息元素。
 
 `typing` 与 `mark_read` 是实验性 JNI 扩展，不属于标准 Satori。内核回调以现场回执为准，超时不可推断为成功或失败。`typing` 是给人看的状态、不是消息：它不过出站闸门，不占每分钟发送额度，也不会排在真正要说的话前面。
 
@@ -316,7 +316,7 @@ ark 卡整段载荷原样放在 `json` 元素的 `data` 属性里，`raw_message
 - **签名错位带出新签名**：反射找不到方法时，错误信息里直接写着新版同名方法的真实签名（`… — have forwardMsg(ArrayList,Contact,ArrayList,HashMap,IForwardOperateCallback)`），也记进 `internal/compat` 的 `observed.signature_mismatches`。照着改参数即可，不必先开反编译器。
 - **一条命令核对**：`scripts/qq-upgrade.sh` 把手机上的新安装包存进 `~/archive/qq-apk/`（没有这个目录时用 `~/dev/legacy/archive/qq-apk/`），与上一版做 `dex-diff`（模块点名的类、内核包增删、成员签名变化，报告存成 `diff-<旧>-<新>.txt`），再让模块强制重算自检，最后只留最新两版安装包。要查某个类或方法在新版里长什么样：`scripts/dex-sig.py <类名正则>`，或 `-m <方法名正则>` 在内核包里按方法名找（内核包解析一次后缓存，第二次查不到一秒）。
 
-`internal/compat` 的 `qq_side` 还把按字面量反射的 QQ 侧与静态入口列进表：`QRoute.api`、`AppRuntime.getRuntimeService` / `getManager`、`SilkCodecWrapper` 的 `init` / `encode` / `deleteCodec`（旧版 `b` / `d` 作为等价名一起认）、`QQNTWrapperUtil$CppProxy` 的四个文件助手，以及 `IPskeyManager.getPskey` 的回调形状。9.3.85 删掉 `IKernelLoginService.getLoginService`、9.3.90 重排 `IPskeyManager` 回调（`rh2.a` → `ei2.a`）、9.3.95 把 `SilkCodecWrapper` 的混淆名改成可读名（`b` → `init`、`d` → `deleteCodec`、句柄字段 `r` → `e`）这类不在内核 nativeinterface 里的改动，自检现在会报出来。
+`internal/compat` 的 `methods` 还按「接口 + 方法名 + 参数个数」核对关键内核服务入口（9.5.0 起包含 `onlyDownloadFile` 的 3 参数形状、`sendMsg`、`getAllMemberList`、群文件与检索等），`qq_side` 把按字面量反射的 QQ 侧与静态入口列进表：`QRoute.api`、`AppRuntime.getRuntimeService` / `getManager`、`SilkCodecWrapper` 的 `init` / `encode` / `deleteCodec`（旧版 `b` / `d` 作为等价名一起认）、`QQNTWrapperUtil$CppProxy` 的四个文件助手，以及 `IPskeyManager.getPskey` 的回调形状。9.3.85 删掉 `IKernelLoginService.getLoginService`、9.3.90 重排 `IPskeyManager` 回调（`rh2.a` → `ei2.a`）、9.3.95 把 `SilkCodecWrapper` 的混淆名改成可读名（`b` → `init`、`d` → `deleteCodec`、句柄字段 `r` → `e`）这类不在内核 nativeinterface 里的改动，以及 9.5.0 的 `IPskeyManager` 回调类型重排（动态代理按形状适配）、`FileElement` 构造参数新增字段（模块走无参构造与字段写入，不受影响），自检都会报出来。
 
 ## 客户端注意事项
 

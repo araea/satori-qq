@@ -163,7 +163,11 @@ final class History {
                 liveText = qq.peekRecordText(dbRec);
             }
         }
-        if (!liveText.isEmpty() && (r.content == null || r.content.isEmpty())) r.content = liveText;
+        if (!liveText.isEmpty() && (r.content == null || r.content.isEmpty())) {
+            r.content = liveText;
+            r.plainCache = null;
+            r.lowerCache = null;
+        }
         JSONObject ev = r.msgRecord == null ? null : conv.recordToEvent(r.msgRecord, 0);
         if (ev != null) fillEmptyText(ev, r.msgRecord);
         if (ev == null || "notice".equals(ev.optString("post_type"))) ev = fromStored(r);
@@ -204,7 +208,11 @@ final class History {
                     // 转不出消息段就只留 raw_message
                 }
             }
-            if (r.content == null || r.content.isEmpty()) r.content = text;
+            if (r.content == null || r.content.isEmpty()) {
+                r.content = text;
+                r.plainCache = null;
+                r.lowerCache = null;
+            }
         }
         return d;
     }
@@ -444,6 +452,9 @@ final class History {
                 store.put(rec);
             } else if (rec.content == null || rec.content.isEmpty()) {
                 rec.content = text;
+                rec.contentIsElements = false;
+                rec.plainCache = null;
+                rec.lowerCache = null;
             }
         }
     }
@@ -913,8 +924,14 @@ final class History {
             long time = seconds(rec.msgTime);
             if (after > 0 && time < after) continue;
             if (before > 0 && time >= before) continue;
-            String text = plainText(rec);
-            if (text.isEmpty() || !text.toLowerCase(Locale.ROOT).contains(needle)) continue;
+            String lower = rec.lowerCache;
+            if (lower == null) {
+                String text = plainText(rec);
+                if (text.isEmpty()) continue;
+                lower = text.toLowerCase(Locale.ROOT);
+                rec.lowerCache = lower;
+            }
+            if (!lower.contains(needle)) continue;
             out.add(item(rec));
             if (out.size() >= cap) break;
         }
@@ -1172,14 +1189,22 @@ final class History {
 
     /** 记录的纯文本：优先问内核那份元素表，退回本地存的正文（可能是 Satori 元素串）。 */
     private String plainText(MsgStore.Rec r) {
+        String cached = r.plainCache;
+        if (cached != null) return cached;
         // 入站时 Convert 已经把正文写进 content；只有空壳记录才值得再走一次内核反射。
         // 检索会扫几千条，逐条反射读 elements 是这条路径上最贵的固定开销。
         String content = r.content == null ? "" : r.content;
         if (content.isEmpty() && r.msgRecord != null) {
             String live = qq.peekRecordText(r.msgRecord);
-            if (live != null && !live.isEmpty()) return live;
+            if (live != null && !live.isEmpty()) {
+                r.plainCache = live;
+                return live;
+            }
         }
-        if (content.isEmpty() || !r.contentIsElements) return content;
+        if (content.isEmpty() || !r.contentIsElements) {
+            r.plainCache = content;
+            return content;
+        }
         try {
             JSONArray segments = Codec.toSegments(content);
             StringBuilder sb = new StringBuilder();
@@ -1190,8 +1215,11 @@ final class History {
                 String text = data == null ? "" : data.optString("text", "");
                 if (!text.isEmpty()) sb.append(text);
             }
-            return sb.length() == 0 ? content : sb.toString();
+            String result = sb.length() == 0 ? content : sb.toString();
+            r.plainCache = result;
+            return result;
         } catch (Exception ignore) {
+            r.plainCache = content;
             return content;
         }
     }

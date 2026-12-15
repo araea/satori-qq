@@ -8,7 +8,7 @@ QQ 的 Satori v1 实现端。Zygisk 注入 QQ NT 内核，本机提供 Satori �
 ## 安装
 
 - Android 8.0 或更高版本，`arm64-v8a`；模块原生库支持 16 KiB 内存页。
-- QQ `com.tencent.mobileqq`，当前适配 QQ 9.3.95。
+- QQ `com.tencent.mobileqq`，当前适配 QQ 9.5.0。
 - [Zygisk Next](https://github.com/Dr-TSNG/ZygiskNext) 1.5.0 或更高。使用 Magisk 时关闭内置 Zygisk；不需要 LSPosed 或 Xposed。
 
 1. 在 KernelSU / APatch / Magisk 中刷入 `SatoriQQ-module.zip`。
@@ -39,6 +39,13 @@ plugins:
 `selfUrl` 与 `server.port` 必须一致。配置令牌后，客户端要使用相同的值。
 
 管理页的「模块开关」是总开关。关闭后不监听端口、不显示通知、不持有唤醒锁、不保活，效果与没有安装模块相同；开关写在 QQ 数据目录的 `files/.svc/enabled`，拨动后一两秒内生效。
+
+## 性能
+
+- 读接口（消息列表、成员列表、群/好友列表、检索、能力目录等）按状态版本缓存已序列化的响应，重复读取不再进入内核或重新转换；消息、目录、登录各有独立版本号，收到消息、成员变动或写动作会立即让对应缓存失效。
+- 反射层按 Class 缓存字段、方法重载、构造器与 Class 查找结果，只设置一次可访问性；事件转换、历史与成员查询不再反复 `Class.forName` / 拼接签名。
+- 历史页、成员页、好友资料、群资料、群名、uin↔uid、CoreInfo 与图片下载都有内存缓存；WebSocket 事件写线程按批一次 flush，HTTP keep-alive 连接复用线程池。
+- 读接口第一次仍要等 QQ 内核；缓存只在数据未变时生效，不会为了快而返回过期消息。
 
 ## 接口
 

@@ -37,7 +37,7 @@ final class Stealth {
         "satori", "zygisk", "magisk", "lsposed", "xposed", "riru", "shamiko", "frida", "/data/adb",
     };
     private static final int MAX_FINDINGS = 12;
-    private static final long CACHE_MS = 5_000;
+    private static final long CACHE_MS = 60_000;
 
     private static JSONObject cached;
     private static long cachedAtMs;

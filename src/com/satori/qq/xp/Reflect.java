@@ -6,6 +6,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -17,16 +18,81 @@ import java.util.concurrent.ConcurrentHashMap;
  * 反射门面：对 {@code java.lang.reflect} 的一层薄封装，给 {@code Ref}（读 QQ 混淆类的唯一入口）
  * 与其它调用点用。
  *
- * <p>两条从历史实现里保留下来的行为，调用方依赖它们：参数匹配把装箱值当成对应的原始类型
- * （所以 {@code Integer 1} 能找到 {@code int} 参数）；被调方法抛出的异常原样再抛，不包
- * {@link InvocationTargetException}。
+ * <p>热路径（消息转换、历史、群成员、内核调用）每秒钟会走几千到几万次反射。这里按 Class 缓存
+ * 字段、方法重载、构造器与解析结果，且只设置一次 setAccessible；不再为每次调用拼签名串、
+ * 重复遍历类层级。两条语义保持不变：装箱值可以匹配原始类型；被调方法抛出的异常原样再抛。</p>
  */
 public final class Reflect {
 
-    private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, Method> METHOD_CACHE = new ConcurrentHashMap<>();
+    private static final Object MISSING = new Object();
 
     private Reflect() {}
+
+    /** 每个 Class 一份缓存；ClassValue 不持有 ClassLoader，卸载类时自动释放。 */
+    private static final ClassValue<ClassCache> CACHE = new ClassValue<ClassCache>() {
+        @Override protected ClassCache computeValue(Class<?> type) { return new ClassCache(type); }
+    };
+
+    private static final class ClassCache {
+        final Class<?> type;
+        final List<Class<?>> hierarchy;
+        final ConcurrentHashMap<String, Object> fields = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<String, Object> methodsByName = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<MethodKey, Object> methods = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<CtorKey, Object> ctors = new ConcurrentHashMap<>();
+
+        ClassCache(Class<?> type) {
+            this.type = type;
+            this.hierarchy = hierarchy(type);
+        }
+
+        Field field(String name) {
+            Object cached = fields.get(name);
+            if (cached != null) return cached == MISSING ? null : (Field) cached;
+            Field found = null;
+            for (Class<?> c : hierarchy) {
+                try {
+                    found = c.getDeclaredField(name);
+                    fieldSetAccessible(found);
+                    break;
+                } catch (NoSuchFieldException ignore) {
+                    // Keep walking: QQ wrappers sometimes inherit fields from generated bases.
+                } catch (Throwable unusable) {
+                    break;
+                }
+            }
+            Object value = found == null ? MISSING : found;
+            Object raced = fields.putIfAbsent(name, value);
+            if (raced != null) value = raced;
+            return value == MISSING ? null : (Field) value;
+        }
+
+        Method[] methodsNamed(String name) {
+            Object cached = methodsByName.get(name);
+            if (cached != null) return (Method[]) cached;
+            ArrayList<Method> found = new ArrayList<>(4);
+            for (Class<?> c : hierarchy) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals(name)) found.add(m);
+                }
+            }
+            Method[] arr = found.toArray(new Method[0]);
+            Object raced = methodsByName.putIfAbsent(name, arr);
+            return raced == null ? arr : (Method[]) raced;
+        }
+    }
+
+    private static void fieldSetAccessible(Field field) {
+        try { field.setAccessible(true); } catch (Throwable ignore) {}
+    }
+
+    private static void methodSetAccessible(Method method) {
+        try { method.setAccessible(true); } catch (Throwable ignore) {}
+    }
+
+    private static void ctorSetAccessible(Constructor<?> ctor) {
+        try { ctor.setAccessible(true); } catch (Throwable ignore) {}
+    }
 
     public static Class<?> findClass(String className, ClassLoader classLoader) {
         if (classLoader == null) classLoader = Reflect.class.getClassLoader();
@@ -45,16 +111,20 @@ public final class Reflect {
         }
     }
 
+    // ------------------------------------------------------------ constructors
+
+    private static final Class<?>[] NO_CLASSES = new Class<?>[0];
+
     public static Object newInstance(Class<?> clazz, Object... args) {
-        return newInstance(clazz, typesOf(args), args);
+        Object[] values = args == null ? new Object[0] : args;
+        return newInstance(clazz, typesOf(values), values);
     }
 
     public static Object newInstance(Class<?> clazz, Class<?>[] parameterTypes, Object[] args) {
-        Constructor<?> ctor = findConstructor(clazz, parameterTypes);
+        Constructor<?> ctor = findConstructor(clazz, parameterTypes == null ? NO_CLASSES : parameterTypes);
         if (ctor == null) {
             throw new NoSuchMethodError(clazz.getName() + ".<init>" + describe(parameterTypes));
         }
-        ctor.setAccessible(true);
         try {
             return ctor.newInstance(args == null ? new Object[0] : args);
         } catch (IllegalAccessException e) {
@@ -66,30 +136,78 @@ public final class Reflect {
         }
     }
 
+    private static final class CtorKey {
+        final Class<?>[] types;
+        final int hash;
+        CtorKey(Class<?>[] types) {
+            this.types = types;
+            this.hash = Arrays.hashCode(types);
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object other) {
+            return other instanceof CtorKey key && Arrays.equals(types, key.types);
+        }
+    }
+
+    private static Constructor<?> findConstructor(Class<?> clazz, Class<?>[] actual) {
+        ClassCache cache = CACHE.get(clazz);
+        CtorKey key = new CtorKey(actual);
+        Object cached = cache.ctors.get(key);
+        if (cached != null) return cached == MISSING ? null : (Constructor<?>) cached;
+        Constructor<?> found = null;
+        Constructor<?> loose = null;
+        for (Constructor<?> c : clazz.getDeclaredConstructors()) {
+            Class<?>[] params = c.getParameterTypes();
+            if (params.length != actual.length) continue;
+            if (matchesExactly(params, actual)) { found = c; break; }
+            if (loose == null && matchesLoosely(params, actual)) loose = c;
+        }
+        if (found == null) found = loose;
+        if (found != null) ctorSetAccessible(found);
+        Object raced = cache.ctors.putIfAbsent(key, found == null ? MISSING : found);
+        if (raced != null) return raced == MISSING ? null : (Constructor<?>) raced;
+        return found;
+    }
+
+    // ------------------------------------------------------------ methods
+
     public static Object callMethod(Object obj, String methodName, Object... args) {
         if (methodName == null) throw new IllegalArgumentException("methodName must not be null");
         if (obj == null) throw new NullPointerException("object must not be null");
-        Class<?>[] types = typesOf(args);
+        Object[] values = args == null ? new Object[0] : args;
+        if (values.length == 0) return callMethod0(obj, methodName);
+        Class<?>[] types = typesOf(values);
         Method m = resolve(obj.getClass(), methodName, types, false);
         if (m == null) throw missing(obj.getClass(), methodName, types);
-        return invoke(m, obj, methodName, args);
+        return invoke(m, obj, methodName, values);
+    }
+
+    /** Zero-argument fast path: avoids allocating a Class[]/key on the most common calls. */
+    public static Object callMethod0(Object obj, String methodName) {
+        if (methodName == null) throw new IllegalArgumentException("methodName must not be null");
+        if (obj == null) throw new NullPointerException("object must not be null");
+        Method m = resolve(obj.getClass(), methodName, NO_CLASSES, false);
+        if (m == null) throw missing(obj.getClass(), methodName, NO_CLASSES);
+        return invoke(m, obj, methodName, null);
     }
 
     public static Object callMethod(Object obj, String methodName, Class<?>[] parameterTypes,
                                     Object... args) {
         if (methodName == null) throw new IllegalArgumentException("methodName must not be null");
         if (obj == null) throw new NullPointerException("object must not be null");
-        Method m = resolve(obj.getClass(), methodName, parameterTypes, false);
-        if (m == null) throw missing(obj.getClass(), methodName, parameterTypes);
+        Class<?>[] types = parameterTypes == null ? NO_CLASSES : parameterTypes;
+        Method m = resolve(obj.getClass(), methodName, types, false);
+        if (m == null) throw missing(obj.getClass(), methodName, types);
         return invoke(m, obj, methodName, args);
     }
 
     public static Object callStaticMethod(Class<?> clazz, String methodName, Object... args) {
         if (methodName == null) throw new IllegalArgumentException("methodName must not be null");
-        Class<?>[] types = typesOf(args);
+        Object[] values = args == null ? new Object[0] : args;
+        Class<?>[] types = typesOf(values);
         Method m = resolve(clazz, methodName, types, true);
         if (m == null) throw missing(clazz, methodName, types);
-        return invoke(m, null, methodName, args);
+        return invoke(m, null, methodName, values);
     }
 
     // ------------------------------------------------------------ 签名对不上的记录
@@ -103,15 +221,12 @@ public final class Reflect {
      */
     private static NoSuchMethodError missing(Class<?> clazz, String name, Class<?>[] given) {
         Set<String> have = new LinkedHashSet<>();
-        for (Class<?> c = clazz; c != null && have.size() < 8; c = c.getSuperclass()) {
+        for (Class<?> c : hierarchy(clazz)) {
             for (Method m : c.getDeclaredMethods()) {
                 if (m.getName().equals(name)) have.add(name + describe(m.getParameterTypes()));
+                if (have.size() >= 8) break;
             }
-            for (Class<?> itf : c.getInterfaces()) {
-                for (Method m : itf.getMethods()) {
-                    if (m.getName().equals(name)) have.add(name + describe(m.getParameterTypes()));
-                }
-            }
+            if (have.size() >= 8) break;
         }
         String key = clazz.getName() + "." + name + describe(given);
         String detail = have.isEmpty() ? "no method named " + name : "have " + String.join("; ", have);
@@ -129,10 +244,7 @@ public final class Reflect {
     }
 
     private static Object invoke(Method method, Object target, String methodName, Object[] args) {
-        if (method == null) {
-            throw new NoSuchMethodError(methodName);
-        }
-        method.setAccessible(true);
+        if (method == null) throw new NoSuchMethodError(methodName);
         try {
             return method.invoke(Modifier.isStatic(method.getModifiers()) ? null : target,
                     args == null ? new Object[0] : args);
@@ -143,21 +255,17 @@ public final class Reflect {
         }
     }
 
+    // ------------------------------------------------------------ fields
+
+    /** Field lookup using the per-Class cache; returns null instead of throwing when absent. */
+    public static Field findFieldOrNull(Class<?> clazz, String fieldName) {
+        return CACHE.get(clazz).field(fieldName);
+    }
+
     public static Field findField(Class<?> clazz, String fieldName) {
-        String key = clazz.getName() + '#' + fieldName;
-        Field cached = FIELD_CACHE.get(key);
-        if (cached != null) return cached;
-        for (Class<?> c = clazz; c != null; c = c.getSuperclass()) {
-            try {
-                Field field = c.getDeclaredField(fieldName);
-                field.setAccessible(true);
-                FIELD_CACHE.put(key, field);
-                return field;
-            } catch (NoSuchFieldException ignored) {
-                // keep walking up
-            }
-        }
-        throw new NoSuchFieldError(key);
+        Field field = findFieldOrNull(clazz, fieldName);
+        if (field != null) return field;
+        throw new NoSuchFieldError(clazz.getName() + '#' + fieldName);
     }
 
     public static Object getObjectField(Object obj, String fieldName) {
@@ -180,8 +288,15 @@ public final class Reflect {
 
     public static long getLongField(Object obj, String fieldName) {
         if (obj == null) throw new NullPointerException("object must not be null");
+        Field field = findField(obj.getClass(), fieldName);
         try {
-            return findField(obj.getClass(), fieldName).getLong(obj);
+            Class<?> type = field.getType();
+            if (type == long.class) return field.getLong(obj);
+            if (type == int.class) return field.getInt(obj);
+            if (type == short.class) return field.getShort(obj);
+            if (type == byte.class) return field.getByte(obj);
+            Object value = field.get(obj);
+            return value instanceof Number n ? n.longValue() : 0L;
         } catch (IllegalAccessException e) {
             throw new IllegalAccessError(e.getMessage());
         }
@@ -201,48 +316,58 @@ public final class Reflect {
 
     // ---------------------------------------------------------------- matching
 
+    private static final class MethodKey {
+        final String name;
+        final Class<?>[] types;
+        final int hash;
+        final boolean staticOnly;
+        MethodKey(String name, Class<?>[] types, boolean staticOnly) {
+            this.name = name;
+            this.types = types;
+            this.staticOnly = staticOnly;
+            int h = name.hashCode() * 31 + (staticOnly ? 1 : 0);
+            for (Class<?> t : types) h = h * 31 + (t == null ? 0 : t.hashCode());
+            this.hash = h;
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof MethodKey key)) return false;
+            return staticOnly == key.staticOnly && name.equals(key.name) && Arrays.equals(types, key.types);
+        }
+    }
+
     /**
      * Prefers an exact match, then a match that only needs widening; instance methods win over
      * static ones with the same shape.
      */
     private static Method resolve(Class<?> clazz, String name, Class<?>[] actual, boolean staticOnly) {
-        String key = clazz.getName() + '#' + name + describe(actual) + (staticOnly ? ":static" : "");
-        Method cached = METHOD_CACHE.get(key);
-        if (cached != null) return cached;
+        ClassCache cache = CACHE.get(clazz);
+        MethodKey key = new MethodKey(name, actual, staticOnly);
+        Object cached = cache.methods.get(key);
+        if (cached != null) return cached == MISSING ? null : (Method) cached;
 
         Method instanceExact = null, staticExact = null, instanceLoose = null, staticLoose = null;
-        for (Class<?> c : hierarchy(clazz)) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals(name)) continue;
-                boolean isStatic = Modifier.isStatic(m.getModifiers());
-                if (staticOnly && !isStatic) continue;
-                Class<?>[] params = m.getParameterTypes();
-                if (params.length != actual.length) continue;
-                if (matchesExactly(params, actual)) {
-                    if (isStatic) { if (staticExact == null) staticExact = m; }
-                    else if (instanceExact == null) instanceExact = m;
-                } else if (matchesLoosely(params, actual)) {
-                    if (isStatic) { if (staticLoose == null) staticLoose = m; }
-                    else if (instanceLoose == null) instanceLoose = m;
-                }
+        for (Method m : cache.methodsNamed(name)) {
+            boolean isStatic = Modifier.isStatic(m.getModifiers());
+            if (staticOnly && !isStatic) continue;
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length != actual.length) continue;
+            if (matchesExactly(params, actual)) {
+                if (isStatic) { if (staticExact == null) staticExact = m; }
+                else if (instanceExact == null) instanceExact = m;
+            } else if (matchesLoosely(params, actual)) {
+                if (isStatic) { if (staticLoose == null) staticLoose = m; }
+                else if (instanceLoose == null) instanceLoose = m;
             }
+            if (instanceExact != null) break;
         }
         Method found = instanceExact != null ? instanceExact
                 : staticExact != null ? staticExact
                 : instanceLoose != null ? instanceLoose : staticLoose;
-        if (found != null) METHOD_CACHE.put(key, found);
+        if (found != null) methodSetAccessible(found);
+        Object raced = cache.methods.putIfAbsent(key, found == null ? MISSING : found);
+        if (raced != null) return raced == MISSING ? null : (Method) raced;
         return found;
-    }
-
-    private static Constructor<?> findConstructor(Class<?> clazz, Class<?>[] actual) {
-        Constructor<?> loose = null;
-        for (Constructor<?> c : clazz.getDeclaredConstructors()) {
-            Class<?>[] params = c.getParameterTypes();
-            if (params.length != actual.length) continue;
-            if (matchesExactly(params, actual)) return c;
-            if (loose == null && matchesLoosely(params, actual)) loose = c;
-        }
-        return loose;
     }
 
     /** The class, its superclasses, and every interface reachable from them. */
@@ -292,7 +417,7 @@ public final class Reflect {
      * （2026-09-19 实测：会话抓不到、ExtraSvc 全废）。
      */
     private static Class<?>[] typesOf(Object[] args) {
-        if (args == null) return new Class<?>[0];
+        if (args == null || args.length == 0) return NO_CLASSES;
         Class<?>[] types = new Class<?>[args.length];
         for (int i = 0; i < args.length; i++) {
             types[i] = args[i] == null ? null : args[i].getClass();

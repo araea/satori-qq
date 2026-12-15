@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SatoriHub implements HttpServer.Handler {
     public static final String APP_NAME = "satori-qq";
-    public static final String APP_VERSION = "0.59.1";
+    public static final String APP_VERSION = "0.60.0";
 
     private final Cfg cfg;
     private final QQClient qq;
@@ -50,14 +50,14 @@ public final class SatoriHub implements HttpServer.Handler {
         Forwards forwards = new Forwards(cfg, qq, store, conv, identity, directory, sender);
         History history = new History(qq, store, conv, identity, directory, lookup, resources);
         Messages messages = new Messages(qq, identity, lookup, resources, sender, forwards, history, events, freshness);
-        Reactions reactions = new Reactions(qq, conv, identity, lookup, events);
+        Reactions reactions = new Reactions(qq, conv, identity, lookup, events, store);
         GroupOps groupOps = new GroupOps(qq, identity, directory, lookup, resources, sender, events, gate);
         Requests requests = new Requests(qq, identity, directory);
         events.pendingSource(requests::pending);
         inbound = new Inbound(cfg, qq, store, conv, identity, directory, history, reactions, requests, events, sender);
 
         // 换号时旧账号的缓存一律作废：别让新登录看到上一个号的消息与资源。
-        monitor = new Monitor(cfg, qq, identity, events, gate, inbound, () -> {
+        monitor = new Monitor(cfg, qq, identity, events, gate, inbound, store, () -> {
             requests.reset();
             reactions.reset();
             store.clear();

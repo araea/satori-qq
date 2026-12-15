@@ -2,7 +2,6 @@ package com.satori.qq.net;
 
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
-import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
@@ -21,7 +20,12 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
 /** HTTP + RFC6455 server on one local port. Satori API is HTTP; events are WebSocket. */
@@ -161,11 +165,20 @@ public final class HttpServer {
     /** Set by {@link #stop()}; the accept loop must not start another listener afterwards. */
     private volatile boolean stopped = true;
     private final Set<WsConn> conns = new CopyOnWriteArraySet<>();
+    private final Set<Socket> clients = ConcurrentHashMap.newKeySet();
+    private static final AtomicInteger CLIENT_THREADS = new AtomicInteger(1);
+    private volatile ExecutorService clientPool;
 
     public HttpServer(Cfg cfg, Handler handler) { this.cfg = cfg; this.handler = handler; }
 
     public void start() {
         stopped = false;
+        ExecutorService pool = Executors.newCachedThreadPool(task -> {
+            Thread thread = new Thread(task, "pool-4-thread-" + (CLIENT_THREADS.incrementAndGet() % 100));
+            thread.setDaemon(true);
+            return thread;
+        });
+        clientPool = pool;
         Thread t = new Thread(this::acceptLoop, "pool-4-thread-1");
         t.setDaemon(true);
         t.start();
@@ -182,6 +195,11 @@ public final class HttpServer {
         if (s != null) try { s.close(); } catch (Throwable ignore) {}
         for (WsConn c : conns) c.close();
         conns.clear();
+        for (Socket c : clients) try { c.close(); } catch (Throwable ignore) {}
+        clients.clear();
+        ExecutorService pool = clientPool;
+        clientPool = null;
+        if (pool != null) pool.shutdownNow();
     }
 
     public int connectionCount() { return conns.size(); }
@@ -207,9 +225,15 @@ public final class HttpServer {
                 L.i("Satori server listening on " + cfg.host + ":" + cfg.port);
                 while (running) {
                     Socket s = server.accept();
-                    Thread ct = new Thread(() -> handleClient(s), "pool-4-thread-2");
-                    ct.setDaemon(true);
-                    ct.start();
+                    clients.add(s);
+                    try {
+                        ExecutorService pool = clientPool;
+                        if (pool == null) throw new RejectedExecutionException("server stopped");
+                        pool.execute(() -> handleClient(s));
+                    } catch (Throwable rejected) {
+                        clients.remove(s);
+                        try { s.close(); } catch (Throwable ignore) {}
+                    }
                 }
             } catch (Throwable e) {
                 if (stopped) return;
@@ -230,12 +254,12 @@ public final class HttpServer {
         try {
             s.setTcpNoDelay(true);
             s.setSoTimeout(KEEPALIVE_TIMEOUT_MS);
-            InputStream in = new BufferedInputStream(s.getInputStream(), 16 * 1024);
+            FastInput in = new FastInput(s.getInputStream());
             OutputStream out = s.getOutputStream();
             while (!stopped) {
                 String raw;
                 try {
-                    raw = readHttpHeaders(in);
+                    raw = in.readHttpHeaders(16_384);
                 } catch (SocketTimeoutException idle) {
                     break;
                 }
@@ -354,12 +378,13 @@ public final class HttpServer {
         } catch (Throwable e) {
             L.e("http connection", e);
         } finally {
+            clients.remove(s);
             if (conn != null) {
                 conns.remove(conn);
                 try { handler.onWsClose(conn); } catch (Throwable t) { L.e("onWsClose", t); }
             }
             try { s.close(); } catch (Throwable ignore) {}
-            if (conn != null) L.d("Satori events disconnected (total " + conns.size() + ")");
+            if (conn != null && L.verbose()) L.d("Satori events disconnected (total " + conns.size() + ")");
         }
     }
 
@@ -503,17 +528,57 @@ public final class HttpServer {
         out.flush();
     }
 
-    private String readHttpHeaders(InputStream in) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        int c; int prev = -1; int state = 0;
-        while ((c = in.read()) != -1) {
-            sb.append((char) c);
-            if (c == '\n' && prev == '\r') { state++; if (state == 2) break; }
-            else if (c != '\r') state = 0;
-            prev = c;
-            if (sb.length() > 16384) break;
+    /**
+     * A tiny socket-buffer reader. The JDK's BufferedInputStream.read() is synchronized per byte,
+     * and HTTP headers / WebSocket frame headers are read one byte at a time; pulling 16 KiB at a
+     * time here removes that contention on every request and every event frame.
+     */
+    private static final class FastInput extends InputStream {
+        private final InputStream in;
+        private final byte[] buf = new byte[16 * 1024];
+        private int pos;
+        private int end;
+        FastInput(InputStream in) { this.in = in; }
+        @Override public int read() throws IOException {
+            if (pos >= end) {
+                end = in.read(buf, 0, buf.length);
+                pos = 0;
+                if (end <= 0) { end = 0; return -1; }
+            }
+            return buf[pos++] & 0xff;
         }
-        return sb.length() == 0 ? null : sb.toString();
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return 0;
+            if (pos < end) {
+                int n = Math.min(len, end - pos);
+                System.arraycopy(buf, pos, b, off, n);
+                pos += n;
+                return n;
+            }
+            if (len >= buf.length) return in.read(b, off, len);
+            end = in.read(buf, 0, buf.length);
+            pos = 0;
+            if (end <= 0) { end = 0; return -1; }
+            int n = Math.min(len, end);
+            System.arraycopy(buf, 0, b, off, n);
+            pos = n;
+            return n;
+        }
+        @Override public void close() throws IOException { in.close(); }
+        String readHttpHeaders(int max) throws IOException {
+            StringBuilder sb = new StringBuilder(512);
+            int prev = -1, state = 0;
+            while (true) {
+                int c = read();
+                if (c < 0) break;
+                sb.append((char) c);
+                if (c == '\n' && prev == '\r') { state++; if (state == 2) break; }
+                else if (c != '\r') state = 0;
+                prev = c;
+                if (sb.length() > max) break;
+            }
+            return sb.length() == 0 ? null : sb.toString();
+        }
     }
 
     private static byte[] readFully(InputStream in, int n) throws Exception {

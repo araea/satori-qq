@@ -36,6 +36,7 @@ final class Reactions {
     private final Identity identity;
     private final Lookup lookup;
     private final Events events;
+    private final MsgStore store;
     /**
      * 本登录号在这条消息上加过的表情键（store 消息号 → emojiKey 集合）。
      *
@@ -47,12 +48,13 @@ final class Reactions {
     /** 内核消息号 → 各表情的计数，用来在更新到来时算出谁加了、谁撤了。 */
     private final Map<Long, Map<String, Long>> counts = new ConcurrentHashMap<>();
 
-    Reactions(QQClient qq, Convert conv, Identity identity, Lookup lookup, Events events) {
+    Reactions(QQClient qq, Convert conv, Identity identity, Lookup lookup, Events events, MsgStore store) {
         this.qq = qq;
         this.conv = conv;
         this.identity = identity;
         this.lookup = lookup;
         this.events = events;
+        this.store = store;
     }
 
     void reset() {
@@ -171,6 +173,7 @@ final class Reactions {
             if (fetched != null) r.msgRecord = fetched;
         }
         remember(r, key, on);
+        store.touchChannel(r.chatType, r.peerUin, r.peerUid);
     }
 
     private JSONObject list(MsgStore.Rec r, long emojiId, String emojiRaw, String cursor) throws Exception {
@@ -331,12 +334,13 @@ final class Reactions {
     // ------------------------------------------------------------------ 别人的回应
 
     private Map<String, Long> snapshot(Object record) {
+        Object raw = qq.ref.getOrNull(record, "emojiLikesList");
+        if (!(raw instanceof List<?> likes) || likes.isEmpty()) return Map.of();
         Map<String, Long> out = new LinkedHashMap<>();
-        if (qq.ref.get(record, "emojiLikesList") instanceof List<?> likes) {
-            for (Object like : likes) {
-                String id = Ref.asStr(qq.ref.get(like, "emojiId"));
-                if (!id.isEmpty()) out.put(id, Ref.asLong(qq.ref.get(like, "likesCnt")));
-            }
+        for (Object like : likes) {
+            if (like == null) continue;
+            String id = Ref.asStr(qq.ref.getOrNull(like, "emojiId"));
+            if (!id.isEmpty()) out.put(id, Ref.asLong(qq.ref.getOrNull(like, "likesCnt")));
         }
         return out;
     }

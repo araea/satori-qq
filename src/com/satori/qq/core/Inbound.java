@@ -207,13 +207,37 @@ final class Inbound implements QQClient.Listener {
             if (!noticeType.isEmpty()) notice.incrementAndGet();
             if (ev.optBoolean("manual_self", false)) manualSelf.incrementAndGet();
             events.emit(ev);
+            touchState(ev);
             if (msgId != 0) delivered.add(msgId);
-            L.d("event -> " + ev.optString("post_type") + "/"
-                    + ev.optString("message_type", noticeType) + " from " + ev.optLong("user_id"));
+            if (L.verbose()) {
+                L.d("event -> " + ev.optString("post_type") + "/"
+                        + ev.optString("message_type", noticeType) + " from " + ev.optLong("user_id"));
+            }
             return Outcome.EMITTED;
         } catch (Throwable t) {
             L.e("tryEmitInboundMsg", t);
             return Outcome.UNREADABLE;
+        }
+    }
+
+    private void touchState(JSONObject ev) {
+        if (ev == null) return;
+        String post = ev.optString("post_type", "");
+        if ("message".equals(post)) {
+            boolean group = "group".equals(ev.optString("message_type"));
+            long peer = group ? ev.optLong("group_id")
+                    : ev.optLong("peer_id", ev.optLong("user_id", 0));
+            store.touchChannel(group ? QQClient.CT_GROUP : QQClient.CT_C2C, peer, "");
+            return;
+        }
+        String notice = ev.optString("notice_type", "");
+        if ("group_recall".equals(notice) || "friend_recall".equals(notice)) {
+            boolean group = "group_recall".equals(notice);
+            long peer = group ? ev.optLong("group_id", 0)
+                    : ev.optLong("peer_id", ev.optLong("user_id", 0));
+            store.touchChannel(group ? QQClient.CT_GROUP : QQClient.CT_C2C, peer, "");
+        } else {
+            store.touchDirectory();
         }
     }
 
@@ -512,6 +536,7 @@ final class Inbound implements QQClient.Listener {
 
     @Override public void onBuddyReq(Object info) {
         if (info == null) return;
+        store.touchDirectory();
         try {
             if (qq.ref.get(info, "buddyReqs") instanceof List<?> list) {
                 for (Object req : list) {
@@ -526,6 +551,7 @@ final class Inbound implements QQClient.Listener {
 
     @Override public void onGroupNotifies(List<?> notifies) {
         if (notifies == null) return;
+        store.touchDirectory();
         for (Object notify : notifies) {
             try {
                 JSONObject ev = requests.groupEvent(notify);
@@ -538,6 +564,7 @@ final class Inbound implements QQClient.Listener {
 
     @Override public void onMemberRoleChange(long groupId, long uin, String role) {
         store.learnRole(groupId, uin, role);
+        store.touchDirectory();
         try {
             events.memberRoleChanged(groupId, uin, role);
         } catch (Throwable t) {
@@ -547,6 +574,7 @@ final class Inbound implements QQClient.Listener {
 
     @Override public void onMemberListChange(Object change) {
         if (change == null) return;
+        store.touchDirectory();
         try {
             long groupId = Ref.asLong(qq.ref.get(change, "groupCode"));
             Object typeEnum = qq.ref.get(change, "changeType");
@@ -579,6 +607,7 @@ final class Inbound implements QQClient.Listener {
 
     @Override public void onGroupListUpdate(Object updateType, List<?> groups) {
         if (groups == null) return;
+        store.touchDirectory();
         for (Object info : groups) {
             try {
                 directory.rememberGroup(Ref.asLong(qq.ref.get(info, "groupCode")), Ref.asStr(qq.ref.get(info, "groupName")));

@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -176,7 +177,10 @@ public final class Media {
             if (got != null) return got;
             return fromSpec(dir, url);
         } catch (Throwable t) {
-            L.e("Media.resolve", t);
+            if (!(t instanceof InterruptedIOException) && !Thread.currentThread().isInterrupted()
+                    && !(t.getCause() instanceof InterruptedException)) {
+                L.e("Media.resolve", t);
+            }
         }
         return null;
     }
@@ -438,9 +442,11 @@ public final class Media {
         Object elem = ref.neu(QQClient.MSG_ELEMENT);
         ref.set(elem, "elementType", 2);
         ref.set(elem, "picElement", pic);
-        L.e("pic nt " + wh[0] + "x" + wh[1] + " orig=" + origSize
-                + " thumb=" + thumbSize + " jpegThumb=" + (thumbSize > 0)
-                + " name=" + fileName, null);
+        if (L.verbose()) {
+            L.i("pic nt " + wh[0] + "x" + wh[1] + " orig=" + origSize
+                    + " thumb=" + thumbSize + " jpegThumb=" + (thumbSize > 0)
+                    + " name=" + fileName);
+        }
         return elem;
     }
 

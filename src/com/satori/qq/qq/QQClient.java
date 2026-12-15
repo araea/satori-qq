@@ -1061,13 +1061,42 @@ public final class QQClient {
         Object rt = appRuntime();
         if (rt == null) return null;
         try {
-            Method m = rt.getClass().getMethod("isLogin");
-            m.setAccessible(true);
-            Object v = m.invoke(rt);
+            Object v = ref.call(rt, "isLogin");
             return v instanceof Boolean flag ? flag : null;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static final class CachedSvc {
+        final Object session;
+        final Object value;
+        CachedSvc(Object session, Object value) { this.session = session; this.value = value; }
+    }
+    private volatile CachedSvc msgSvcCache, groupSvcCache, profileSvcCache, buddySvcCache,
+            richSvcCache, recentSvcCache, searchSvcCache, collectionSvcCache;
+
+    private Object cachedSvc(String method, int slot) {
+        Object s = session;
+        if (s == null) return null;
+        CachedSvc hit = switch (slot) {
+            case 0 -> msgSvcCache; case 1 -> groupSvcCache; case 2 -> profileSvcCache;
+            case 3 -> buddySvcCache; case 4 -> richSvcCache; case 5 -> recentSvcCache;
+            case 6 -> searchSvcCache; default -> collectionSvcCache;
+        };
+        if (hit != null && hit.session == s) return hit.value;
+        Object value;
+        try { value = ref.call(s, method); } catch (Throwable t) { value = null; }
+        if (value != null && s == session) {
+            CachedSvc fresh = new CachedSvc(s, value);
+            switch (slot) {
+                case 0 -> msgSvcCache = fresh; case 1 -> groupSvcCache = fresh;
+                case 2 -> profileSvcCache = fresh; case 3 -> buddySvcCache = fresh;
+                case 4 -> richSvcCache = fresh; case 5 -> recentSvcCache = fresh;
+                case 6 -> searchSvcCache = fresh; default -> collectionSvcCache = fresh;
+            }
+        }
+        return value;
     }
 
     public Object getMsgService() {
@@ -1079,40 +1108,25 @@ public final class QQClient {
     }
     private Object getMsgService(Object s, boolean logError) {
         if (s == null) return null;
+        if (s == session) {
+            Object cached = cachedSvc("getMsgService", 0);
+            if (cached != null) return cached;
+        }
         try { return ref.call(s, "getMsgService"); }
         catch (Throwable t) { if (logError) L.e("getMsgService", t); return null; }
     }
-    public Object getGroupService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getGroupService"); } catch (Throwable t) { return null; }
-    }
-    public Object getProfileService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getProfileService"); } catch (Throwable t) { return null; }
-    }
-    public Object getBuddyService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getBuddyService"); } catch (Throwable t) { return null; }
-    }
-    public Object getRichMediaService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getRichMediaService"); } catch (Throwable t) { return null; }
-    }
-    public Object getRecentContactService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getRecentContactService"); } catch (Throwable t) { return null; }
-    }
-    public Object getSearchService() {
-        return getSearchService(session);
-    }
+    public Object getGroupService() { return cachedSvc("getGroupService", 1); }
+    public Object getProfileService() { return cachedSvc("getProfileService", 2); }
+    public Object getBuddyService() { return cachedSvc("getBuddyService", 3); }
+    public Object getRichMediaService() { return cachedSvc("getRichMediaService", 4); }
+    public Object getRecentContactService() { return cachedSvc("getRecentContactService", 5); }
+    public Object getSearchService() { return cachedSvc("getSearchService", 6); }
     private Object getSearchService(Object s) {
         if (s == null) return null;
+        if (s == session) return cachedSvc("getSearchService", 6);
         try { return ref.call(s, "getSearchService"); } catch (Throwable t) { return null; }
     }
-    public Object getCollectionService() {
-        Object s = session; if (s == null) return null;
-        try { return ref.call(s, "getCollectionService"); } catch (Throwable t) { return null; }
-    }
+    public Object getCollectionService() { return cachedSvc("getCollectionService", 7); }
 
     private synchronized void tryRegisterListener() {
         Object targetSession = session;

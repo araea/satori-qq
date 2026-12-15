@@ -324,15 +324,50 @@ final class Directory {
         if (groupId == 0) throw ApiError.badRequest("missing group_id");
         Map<String, Object> members = qq.getAllMembers(groupId, refresh);
         if (members == null) throw ApiError.failed("cannot fetch group members");
+        long selfUin = selfUin();
         JSONArray arr = new JSONArray();
         for (Object member : members.values()) {
             if (member == null) continue;
             if (Ref.asBool(qq.ref.getOrNull(member, "isDelete"))) continue;
             long uin = Ref.asLong(qq.ref.getOrNull(member, "uin"));
             if (uin == 0) continue;
-            arr.put(memberJson(groupId, member));
+            arr.put(memberShape(groupId, member, selfUin));
         }
         return arr;
+    }
+
+    private long selfUin() {
+        try { return Long.parseLong(qq.selfUin()); } catch (Exception e) { return 0; }
+    }
+
+    /** Build the Satori Member resource straight from a kernel MemberInfo (no intermediate JSON). */
+    private JSONObject memberShape(long groupId, Object member, long selfUin) throws Exception {
+        long uin = Ref.asLong(qq.ref.getOrNull(member, "uin"));
+        String nick = Ref.asStr(qq.ref.getOrNull(member, "nick"));
+        String card = Ref.asStr(qq.ref.getOrNull(member, "cardName"));
+        String role = roleName(qq.ref.getOrNull(member, "role"));
+        String uid = Ref.asStr(qq.ref.getOrNull(member, "uid"));
+        String title = Ref.asStr(qq.ref.getOrNull(member, "memberSpecialTitle"));
+        if (uin == selfUin) {
+            String own = qq.ownRole(groupId);
+            if (!own.isEmpty()) role = own;
+        }
+        store.learnUid(uin, uid);
+        store.learnRole(groupId, uin, role);
+        JSONObject out = new JSONObject()
+                .put("user", Codec.user(uin, nick, card))
+                .put("roles", new JSONArray().put(new JSONObject().put("id", role).put("name", role)));
+        if (!card.isEmpty()) out.put("nick", card).put("name", card);
+        if (!title.isEmpty()) out.put("title", title).put("special_title", title);
+        long titleExpire = Ref.asLong(qq.ref.getOrNull(member, "specialTitleExpireTime"));
+        if (titleExpire != 0) out.put("title_expire_time", titleExpire);
+        long joined = Ref.asLong(qq.ref.getOrNull(member, "joinTime"));
+        if (joined > 0) out.put("joined_at", joined * 1000);
+        long spoke = Ref.asLong(qq.ref.getOrNull(member, "lastSpeakTime"));
+        out.put("last_sent_at", Math.max(0, spoke) * 1000);
+        long level = Ref.asLong(qq.ref.getOrNull(member, "memberLevel"));
+        if (level > 0) out.put("level", level);
+        return out;
     }
 
     private static JSONObject selfOnly(long groupId, long userId, String role) throws Exception {
@@ -348,7 +383,7 @@ final class Directory {
         long uin = Ref.asLong(qq.ref.get(member, "uin"));
         String role = roleName(qq.ref.get(member, "role"));
         // 账号自己：成员表里那一行可能是被设成管理员之前拉的，群资料里的身份才是最新的。
-        if (String.valueOf(uin).equals(qq.selfUin())) {
+        if (uin == selfUin()) {
             String own = qq.ownRole(groupId);
             if (!own.isEmpty()) role = own;
         }
@@ -479,14 +514,9 @@ final class Directory {
             MemberPage cached = memberPages.get(groupId);
             if (cached != null && cached.usable(version, dirVersion)) return cached.data;
         }
-        JSONArray src = groupMemberList(groupId, refresh);
+        JSONArray data = groupMemberList(groupId, refresh);
         version = qq.memberVersion(groupId);
         dirVersion = store.directoryVersion();
-        JSONArray data = new JSONArray();
-        for (int i = 0; i < src.length(); i++) {
-            JSONObject m = src.optJSONObject(i);
-            if (m != null) data.put(memberShape(m));
-        }
         if (memberPages.size() < 64 || memberPages.containsKey(groupId)) {
             memberPages.put(groupId, new MemberPage(data, version, dirVersion));
         }

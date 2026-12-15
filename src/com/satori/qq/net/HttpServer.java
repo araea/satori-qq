@@ -425,12 +425,24 @@ public final class HttpServer {
     private static void writeResult(OutputStream out, HttpResult r, boolean headOnly, boolean keepAlive)
             throws Exception {
         if (r.file != null) {
-            writeHttp(out, r.status, r.contentType, null, r.fileLength, r.extraHeaders, true, keepAlive);
+            out.write(headerBytes(r.status, r.contentType, r.fileLength, r.extraHeaders, true, keepAlive));
             if (!headOnly) copyRange(out, r.file, r.fileOffset, r.fileLength);
             out.flush();
             return;
         }
-        writeHttp(out, r.status, r.contentType, r.body, r.body.length, r.extraHeaders, headOnly, keepAlive);
+        byte[] header = headerBytes(r.status, r.contentType, r.body.length, r.extraHeaders, headOnly, keepAlive);
+        boolean sendBody = !headOnly && r.body.length > 0;
+        if (sendBody && r.body.length <= 8192) {
+            // One write for small replies: header + body arrives in a single TCP segment.
+            byte[] all = new byte[header.length + r.body.length];
+            System.arraycopy(header, 0, all, 0, header.length);
+            System.arraycopy(r.body, 0, all, header.length, r.body.length);
+            out.write(all);
+        } else {
+            out.write(header);
+            if (sendBody) out.write(r.body);
+        }
+        out.flush();
     }
 
     /** 文件里 [offset, offset+length) 按 64 KiB 一块写出。文件在写的途中变短就提前断开，对方看到长度不符。 */
@@ -508,8 +520,8 @@ public final class HttpServer {
         }
     }
 
-    private static void writeHttp(OutputStream out, int status, String type, byte[] body, long length,
-                                  Map<String, String> extra, boolean headOnly, boolean keepAlive) throws Exception {
+    private static byte[] headerBytes(int status, String type, long length,
+                                      Map<String, String> extra, boolean headOnly, boolean keepAlive) {
         String reason;
         switch (status) {
             case 200: reason = "OK"; break;
@@ -527,7 +539,7 @@ public final class HttpServer {
             case 503: reason = "Service Unavailable"; break;
             default: reason = status >= 500 ? "Server Error" : "Error"; break;
         }
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(160);
         sb.append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n");
         sb.append(keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
         if (type != null) sb.append("Content-Type: ").append(type).append("\r\n");
@@ -538,9 +550,7 @@ public final class HttpServer {
             }
         }
         sb.append("\r\n");
-        out.write(sb.toString().getBytes("UTF-8"));
-        if (!headOnly && body != null && body.length > 0) out.write(body);
-        out.flush();
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     /**

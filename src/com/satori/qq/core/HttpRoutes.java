@@ -121,7 +121,7 @@ final class HttpRoutes {
             HttpResult result = json(paginate(req, data));
             if (result.status == 200) {
                 if (policy.cache && cacheableBody(result.body)) cachePut(cacheKey, result, policy);
-                else if (mutates(internal, action, params)) store.touchAll();
+                else if (mutates(internal, action, params)) touchAfterWrite(internal, action, params);
             }
             return result;
         } catch (ApiError e) {
@@ -335,6 +335,85 @@ final class HttpRoutes {
             default:
                 return NO_CACHE;
         }
+    }
+
+    /** Message/reaction writes no longer invalidate directory/member caches; only real directory writes do. */
+    private void touchAfterWrite(boolean internal, String name, JSONObject params) {
+        String action = name;
+        JSONObject target = params;
+        if (internal && "call".equals(name) && params != null) {
+            action = params.optString("action", "").trim();
+            target = params.optJSONObject("params");
+        }
+        if (!internal) {
+            switch (action) {
+                case "message.create":
+                case "message.delete":
+                case "reaction.create":
+                case "reaction.delete":
+                    store.touchMessage();
+                    touchChannelFrom(target);
+                    return;
+                case "channel.update":
+                case "channel.mute":
+                case "guild.member.kick":
+                case "guild.member.mute":
+                case "guild.member.role.set":
+                case "guild.member.role.unset":
+                case "friend.approve":
+                case "friend.delete":
+                case "guild.approve":
+                case "guild.member.approve":
+                    store.touchDirectory();
+                    store.touchMessage();
+                    return;
+                default:
+                    store.touchAll();
+                    return;
+            }
+        }
+        switch (action == null ? "" : action) {
+            case "poke":
+            case "dice":
+            case "rps":
+            case "essence":
+            case "reaction_clear":
+            case "message_forward":
+            case "forward_message":
+            case "typing":
+                store.touchMessage();
+                touchChannelFrom(target);
+                return;
+            case "nick":
+            case "avatar":
+            case "set_avatar":
+            case "long_nick":
+            case "signature":
+            case "profile_set":
+            case "online_status":
+                store.touchLogin();
+                store.touchDirectory();
+                return;
+            default:
+                store.touchAll();
+        }
+    }
+
+    private void touchChannelFrom(JSONObject p) {
+        if (p == null) return;
+        String channel = p.optString("channel_id", "");
+        if (channel.isEmpty()) {
+            long g = p.optLong("guild_id", p.optLong("group_id", 0));
+            if (g != 0) store.touchChannel(QQClient.CT_GROUP, g, "");
+            else {
+                long u = p.optLong("user_id", 0);
+                if (u != 0) store.touchChannel(QQClient.CT_C2C, u, "");
+            }
+            return;
+        }
+        long peer = Codec.channelPeer(channel);
+        if (peer == 0) return;
+        store.touchChannel(Codec.isPrivateChannel(channel) ? QQClient.CT_C2C : QQClient.CT_GROUP, peer, "");
     }
 
     private static boolean mutates(boolean internal, String name, JSONObject params) {

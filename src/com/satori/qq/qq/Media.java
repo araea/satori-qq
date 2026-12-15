@@ -203,7 +203,7 @@ public final class Media {
             if (got != null) return got;
             return fromSpec(dir, url);
         } catch (Throwable t) {
-            if (!(t instanceof InterruptedIOException) && !Thread.currentThread().isInterrupted()
+            if (L.verbose() && !(t instanceof InterruptedIOException) && !Thread.currentThread().isInterrupted()
                     && !(t.getCause() instanceof InterruptedException)) {
                 L.e("Media.resolve", t);
             }
@@ -875,14 +875,18 @@ public final class Media {
      * QQNT 9.5+ no longer commits onlyUploadFile uploads into the group directory; a file message
      * element with fileBizId=102 (group file) is the verified path.
      */
-    public static Object buildGroupFileElement(Ref ref, File file, String displayName) {
+    public static Object buildGroupFileElement(Ref ref, Object msgService, File file, String displayName) {
         try {
             String path = file.getAbsolutePath();
             String md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
             String fileName = displayName == null || displayName.isEmpty() ? file.getName() : displayName;
+            // Copy into QQ's NT rich-media staging path; a raw cache path outside that tree is
+            // rejected by the native uploader with "rich media transfer failed".
+            String staged = msgService == null ? path : richMediaDest(ref, msgService, 3, md5, fileName);
+            if (staged == null || staged.isEmpty() || !copyToDest(ref, path, staged, file.length())) staged = path;
             Object fe = ref.neu(FILE_ELEMENT);
             ref.put(fe, "fileName", fileName);
-            ref.put(fe, "filePath", path);
+            ref.put(fe, "filePath", staged);
             ref.put(fe, "fileSize", file.length());
             ref.put(fe, "fileMd5", md5);
             ref.put(fe, "fileBizId", 102);

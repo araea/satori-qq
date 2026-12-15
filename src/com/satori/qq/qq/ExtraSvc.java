@@ -1658,7 +1658,7 @@ public final class ExtraSvc {
                         throw new IllegalArgumentException("cannot resolve upload file");
                     String name = p.optString("name", local.getName());
                     local = Media.stageForUpload(local);
-                    Object elem = Media.buildGroupFileElement(s.ref, local, name);
+                    Object elem = Media.buildGroupFileElement(s.ref, s.qq.getMsgService(), local, name);
                     if (elem == null) throw new IllegalStateException("cannot build group file element");
                     long startedSec = System.currentTimeMillis() / 1000L;
                     List<Object> one = new ArrayList<>();

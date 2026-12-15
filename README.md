@@ -47,6 +47,7 @@ plugins:
 - 历史页、成员页、好友资料、群资料、群名、uin↔uid、CoreInfo 与图片下载都有内存缓存；WebSocket 事件写线程按批一次 flush，HTTP keep-alive 连接复用线程池。
 - JSON 响应与事件帧直接序列化成 UTF-8 字节（不经过大字符串），事件帧不再做 `JSONObject → String → UTF-8 bytes` 的两次拷贝；HTTP 头解析在缓冲区内一次扫描。
 - 读接口第一次仍要等 QQ 内核；缓存只在数据未变时生效，不会为了快而返回过期消息。
+- 本机基准（20 次 p50）：`message.list` 11.15→0.11ms、`internal/message_search` 72.96→0.11ms、`guild.member.list(1589 人)` 6.75→0.26ms、`friend.list` 2.93→0.12ms、`internal/capabilities` 1.68→0.13ms、`login.get` 0.41→0.11ms。
 
 ## 接口
 

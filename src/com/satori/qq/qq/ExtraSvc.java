@@ -1399,10 +1399,18 @@ public final class ExtraSvc {
         // deleteGroupFile(long groupCode, ArrayList<Integer> busIds, ArrayList<String> files, cb)
         reg("group_file_delete", NONE, true, "guild_id, files[], bus_ids?",
                 (s, p) -> {
-                    final ArrayList<Integer> bus = p.has("bus_ids")
-                            ? ints(p.optJSONArray("bus_ids"))
-                            : new ArrayList<>(Collections.singletonList(p.optInt("bus_id", 102)));
                     final ArrayList<String> files = strings(p.optJSONArray("files"));
+                    if (files.isEmpty() && p.has("file_id")) files.add(p.optString("file_id", ""));
+                    if (files.isEmpty()) throw new IllegalArgumentException("missing files");
+                    final ArrayList<Integer> bus;
+                    if (p.has("bus_ids")) {
+                        bus = ints(p.optJSONArray("bus_ids"));
+                        if (bus.size() != files.size())
+                            throw new IllegalArgumentException("bus_ids length must match files");
+                    } else {
+                        bus = new ArrayList<>(Collections.nCopies(files.size(),
+                                Integer.valueOf(p.optInt("bus_id", 102))));
+                    }
                     return s.call(s.svc("richmedia"), DELETE_GROUP_FILE_CB, "deleteGroupFile",
                             (svc2, cb) -> s.ref.call(svc2, "deleteGroupFile", groupOf(p), bus, files, cb));
                 });

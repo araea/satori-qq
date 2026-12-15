@@ -870,6 +870,37 @@ public final class Media {
         }
     }
 
+    /**
+     * FileElement for uploading into a group file directory through MsgService.sendMsg.
+     * QQNT 9.5+ no longer commits onlyUploadFile uploads into the group directory; a file message
+     * element with fileBizId=102 (group file) is the verified path.
+     */
+    public static Object buildGroupFileElement(Ref ref, File file, String displayName) {
+        try {
+            String path = file.getAbsolutePath();
+            String md5 = Ref.asStr(ref.callS(QQNT_UTIL, "genFileMd5Hex", path));
+            String fileName = displayName == null || displayName.isEmpty() ? file.getName() : displayName;
+            Object fe = ref.neu(FILE_ELEMENT);
+            ref.put(fe, "fileName", fileName);
+            ref.put(fe, "filePath", path);
+            ref.put(fe, "fileSize", file.length());
+            ref.put(fe, "fileMd5", md5);
+            ref.put(fe, "fileBizId", 102);
+            ref.put(fe, "file10MMd5", "");
+            ref.put(fe, "fileSha", "");
+            ref.put(fe, "fileSha3", "");
+            ref.put(fe, "subElementType", 0);
+            ref.put(fe, "picThumbPath", new HashMap<Integer, String>());
+            Object elem = ref.neu(QQClient.MSG_ELEMENT);
+            ref.put(elem, "elementType", 3);
+            ref.put(elem, "fileElement", fe);
+            return elem;
+        } catch (Throwable t) {
+            L.e("buildGroupFileElement", t);
+            return null;
+        }
+    }
+
     /** Build a KELEMTYPEVIDEO(5) element (thumbnail extracted locally; QQ uploads on sendMsg).
      *  Recipe per OpenShamrock/QQ NT: orig path (elemType 5, subType 2, dl 1) + thumb path
      *  (elemType 5, subType 1, dl 2). Returns null on failure. */

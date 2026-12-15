@@ -1646,8 +1646,9 @@ public final class ExtraSvc {
                     return out;
                 });
 
-        // onlyUploadFile(Contact, ArrayList<UploadGroupFileParams>) —— 上传群文件。
-        // 完成通知从 onRichMediaUploadComplete 按 filePath 尾段对回来；等不来标 assumed。
+        // 群文件上传：走 MsgService.sendMsg 携带 FileElement（fileBizId=102）。
+        // onlyUploadFile 在 9.5+ 只触发上传通知但不会把文件提交进群目录；sendMsg 这条路会在
+        // 上传完成后把条目写进群根目录，随后用群文件列表按名字确认。
         reg("group_file_upload", NONE, true, "guild_id, path（本地路径/http(s)/data:）, name?",
                 (s, p) -> {
                     long g = groupOf(p);
@@ -1657,56 +1658,40 @@ public final class ExtraSvc {
                         throw new IllegalArgumentException("cannot resolve upload file");
                     String name = p.optString("name", local.getName());
                     local = Media.stageForUpload(local);
-                    QQClient.TransWait wait = s.qq.newTransWait(name, name);
-                    Object contact = s.contactOf(p);
-                    Object params = s.ref.neu("com.tencent.qqnt.kernel.nativeinterface.UploadGroupFileParams");
-                    s.ref.put(params, "fileModelId", 0L);
-                    s.ref.put(params, "fileName", name);
-                    s.ref.put(params, "filePath", local.getAbsolutePath());
-                    ArrayList<Object> one = new ArrayList<>();
-                    one.add(params);
-                    Object media = s.svc("richmedia");
+                    Object elem = Media.buildGroupFileElement(s.ref, local, name);
+                    if (elem == null) throw new IllegalStateException("cannot build group file element");
                     long startedSec = System.currentTimeMillis() / 1000L;
-                    s.onMain(() -> {
-                        try {
-                            s.ref.call(media, "onlyUploadFile", contact, one);
-                        } catch (Throwable t) {
-                            L.e("ExtraSvc group_file_upload", t);
-                            wait.latch.countDown();
-                        }
-                    });
-                    try {
-                        // A real completion notification normally arrives in a few seconds.
-                        // If it does not (some builds omit it for group files), verify by listing
-                        // the group file directory instead of hanging the HTTP request for minutes.
-                        boolean arrived = wait.latch.await(20, TimeUnit.SECONDS);
-                        JSONObject out = new JSONObject();
-                        if (!arrived) {
-                            JSONObject listed = null;
-                            try {
-                                listed = s.findGroupFileByName(g, name, startedSec);
-                            } catch (Throwable ignore) {}
-                            if (listed != null) {
-                                out.put("ok", true).put("code", 0).put("msg", "")
-                                        .put("path", listed.optString("fileId", ""))
-                                        .put("file_id", listed.optString("fileId", ""));
-                                arrived = true;
+                    List<Object> one = new ArrayList<>();
+                    one.add(elem);
+                    QQClient.SendResult sent = s.qq.sendMsg(QQClient.CT_GROUP, String.valueOf(g), one,
+                            s.qq::rememberEcho, 60_000L);
+                    if (sent.code != 0) {
+                        throw new IllegalStateException("group_file_upload sendMsg failed (code="
+                                + sent.code + "): " + sent.msg);
+                    }
+                    JSONObject listed = null;
+                    for (int attempt = 0; attempt < 3 && listed == null; attempt++) {
+                        if (attempt > 0) {
+                            try { Thread.sleep(400L * attempt); }
+                            catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                break;
                             }
                         }
-                        String uploadMsg = wait.errorMessage;
-                        if ((uploadMsg == null || uploadMsg.isEmpty()) && wait.errorCode != 0)
-                            uploadMsg = "onlyUploadFile code=" + wait.errorCode;
-                        out.put("ok", arrived ? wait.errorCode == 0 : true)
-                                .put("code", (int) wait.errorCode)
-                                .put("msg", uploadMsg == null ? "" : uploadMsg)
-                                .put("file_name", name).put("file_size", local.length())
-                                .put("local_path", local.getAbsolutePath());
-                        if (arrived && !wait.path.isEmpty()) out.put("path", wait.path);
-                        if (!arrived) out.put("assumed", true);
-                        return out;
-                    } finally {
-                        s.qq.forgetTransWait(name);
+                        try { listed = s.findGroupFileByName(g, name, startedSec); }
+                        catch (Throwable ignore) {}
                     }
+                    JSONObject out = new JSONObject()
+                            .put("ok", true).put("code", 0).put("msg", "")
+                            .put("file_id", listed == null ? "" : listed.optString("fileId", ""))
+                            .put("file_name", name)
+                            .put("file_size", local.length())
+                            .put("local_path", local.getAbsolutePath())
+                            .put("message_id", String.valueOf(sent.msgId));
+                    if (listed == null) out.put("assumed", true);
+                    else if (!listed.optString("localPath", "").isEmpty())
+                        out.put("path", listed.optString("localPath", ""));
+                    return out;
                 });
 
         // getBuddyRemark(ArrayList<String> uids) —— 同步读，回 HashMap<String,String>

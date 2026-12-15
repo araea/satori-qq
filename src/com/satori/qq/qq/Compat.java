@@ -77,10 +77,10 @@ public final class Compat {
             "com.tencent.qqnt.kernel.nativeinterface.SearchGroupFileSortType", "com.tencent.qqnt.kernel.nativeinterface.SearchMsgWithKeywordsParams",
             "com.tencent.qqnt.kernel.nativeinterface.SendRequestParam", "com.tencent.qqnt.kernel.nativeinterface.SetIdentityTitleInfoReq",
             "com.tencent.qqnt.kernel.nativeinterface.StructLongMsgElement", "com.tencent.qqnt.kernel.nativeinterface.TextElement",
-            "com.tencent.qqnt.kernel.nativeinterface.UploadGroupFileParams", "com.tencent.qqnt.kernel.nativeinterface.VASMsgBubble",
-            "com.tencent.qqnt.kernel.nativeinterface.VASMsgElement", "com.tencent.qqnt.kernel.nativeinterface.VASMsgFont",
-            "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType", "com.tencent.qqnt.kernel.nativeinterface.VideoElement",
-            "com.tencent.qqnt.kernelpublic.nativeinterface.Contact", "com.tencent.qqnt.kernelpublic.nativeinterface.MemberRole",
+            "com.tencent.qqnt.kernel.nativeinterface.VASMsgBubble", "com.tencent.qqnt.kernel.nativeinterface.VASMsgElement",
+            "com.tencent.qqnt.kernel.nativeinterface.VASMsgFont", "com.tencent.qqnt.kernel.nativeinterface.VideoCodecFormatType",
+            "com.tencent.qqnt.kernel.nativeinterface.VideoElement", "com.tencent.qqnt.kernelpublic.nativeinterface.Contact",
+            "com.tencent.qqnt.kernelpublic.nativeinterface.MemberRole",
     };
 
     /** 会话上的服务入口 → 该服务必须实现的接口。 */

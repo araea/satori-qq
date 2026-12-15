@@ -96,6 +96,14 @@ public final class QQClient {
     private final ConcurrentHashMap<Long, SendReceipt> pendingSends =
             new ConcurrentHashMap<>();
     private volatile String lastSend = "none";
+    /** msgIds emitted by our own API sends: Inbound suppresses their echo events. */
+    private final Set<Long> echoes = ConcurrentHashMap.newKeySet();
+    public boolean isEcho(long msgId) { return msgId != 0 && echoes.contains(msgId); }
+    public void rememberEcho(long msgId) {
+        if (msgId == 0 || !echoes.add(msgId)) return;
+        if (echoes.size() > 8000) echoes.clear();
+    }
+    public void clearEchoes() { echoes.clear(); }
     public String sendDiag() { return "pending=" + pendingSends.size() + " last=" + lastSend; }
     private volatile MediaForeground residentForeground;
     private Object foregroundSession;

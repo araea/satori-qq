@@ -6,8 +6,6 @@ import com.satori.qq.qq.Convert;
 import com.satori.qq.qq.QQClient;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,8 +25,7 @@ final class Sender {
     private final MessageFreshness freshness;
     /** HTTP 请求各在自己的线程里跑，发送条件绝不能在调用者之间共享。 */
     private final ThreadLocal<MessageFreshness.Condition> condition = new ThreadLocal<>();
-    /** message.create 回声的 msgId；短期保留，覆盖内核的 add/update/recv 多路回调。 */
-    private final Set<Long> echoes = ConcurrentHashMap.newKeySet();
+
 
     Sender(Cfg cfg, QQClient qq, MsgStore store, Convert conv, Identity identity, Directory directory,
            OutboundGate gate, MessageFreshness freshness) {
@@ -42,15 +39,12 @@ final class Sender {
         this.freshness = freshness;
     }
 
-    void reset() { echoes.clear(); }
+    void reset() { qq.clearEchoes(); }
 
     /** 这条 msgId 是不是我们自己 API 发出去的回声。 */
-    boolean isEcho(long msgId) { return echoes.contains(msgId); }
+    boolean isEcho(long msgId) { return qq.isEcho(msgId); }
 
-    private void rememberEcho(long msgId) {
-        if (msgId == 0 || !echoes.add(msgId)) return;
-        Workers.scheduler().schedule(() -> echoes.remove(msgId), ECHO_TTL_MS, TimeUnit.MILLISECONDS);
-    }
+    private void rememberEcho(long msgId) { qq.rememberEcho(msgId); }
 
     /** 给本线程接下来的发送挂上「只在仍是最新时才发」的条件；传 null 摘掉。 */
     void condition(MessageFreshness.Condition value) {

@@ -14,6 +14,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -111,6 +112,12 @@ public final class HttpServer {
             byte[] b;
             try { b = json.getBytes("UTF-8"); } catch (Exception e) { b = new byte[0]; }
             return new HttpResult(status, "application/json; charset=utf-8", b, extra);
+        }
+        public static HttpResult jsonBytes(int status, byte[] json) {
+            return jsonBytes(status, json, null);
+        }
+        public static HttpResult jsonBytes(int status, byte[] json, Map<String, String> extra) {
+            return new HttpResult(status, "application/json; charset=utf-8", json, extra);
         }
         /**
          * 错误体：{@code {"code": "<机器可读的短名>", "message": "<给人看的>"}}。
@@ -264,21 +271,29 @@ public final class HttpServer {
                     break;
                 }
                 if (raw == null) break;
-                String[] lines = raw.split("\r\n");
-                String reqLine = lines.length > 0 ? lines[0] : "";
-                String[] parts = reqLine.split(" ");
-                String method = parts.length > 0 ? parts[0] : "GET";
+                int firstBreak = raw.indexOf("\r\n");
+                String reqLine = firstBreak < 0 ? raw : raw.substring(0, firstBreak);
+                int sp1 = reqLine.indexOf(' ');
+                int sp2 = sp1 < 0 ? -1 : reqLine.indexOf(' ', sp1 + 1);
+                String method = sp1 > 0 ? reqLine.substring(0, sp1) : "GET";
                 // HEAD 就是不带正文的 GET：照 GET 路由处理，响应只写头（Content-Length 仍是正文的长度）。
                 final boolean headOnly = "HEAD".equals(method);
                 if (headOnly) method = "GET";
-                String target = parts.length > 1 ? parts[1] : "/";
-                String httpVersion = parts.length > 2 ? parts[2] : "HTTP/1.1";
-                Map<String, String> headers = new LinkedHashMap<>();
-                for (int i = 1; i < lines.length; i++) {
-                    int c = lines[i].indexOf(':');
-                    if (c < 0) continue;
-                    headers.put(lines[i].substring(0, c).trim().toLowerCase(Locale.ROOT),
-                            lines[i].substring(c + 1).trim());
+                String target = sp1 > 0 ? reqLine.substring(sp1 + 1, sp2 > 0 ? sp2 : reqLine.length()) : "/";
+                String httpVersion = sp2 > 0 ? reqLine.substring(sp2 + 1).trim() : "HTTP/1.1";
+                Map<String, String> headers = new LinkedHashMap<>(16, 0.75f);
+                for (int pos = firstBreak < 0 ? raw.length() : firstBreak + 2; pos < raw.length(); ) {
+                    int end = raw.indexOf("\r\n", pos);
+                    if (end < 0) end = raw.length();
+                    if (end > pos) {
+                        int c = raw.indexOf(':', pos);
+                        if (c > pos && c < end) {
+                            headers.put(raw.substring(pos, c).trim().toLowerCase(Locale.ROOT),
+                                    raw.substring(c + 1, end).trim());
+                        }
+                    }
+                    if (end >= raw.length()) break;
+                    pos = end + 2;
                 }
                 String path = target;
                 String query = "";
@@ -539,11 +554,15 @@ public final class HttpServer {
         private int pos;
         private int end;
         FastInput(InputStream in) { this.in = in; }
+        private void fill() throws IOException {
+            end = in.read(buf, 0, buf.length);
+            pos = 0;
+            if (end <= 0) end = 0;
+        }
         @Override public int read() throws IOException {
             if (pos >= end) {
-                end = in.read(buf, 0, buf.length);
-                pos = 0;
-                if (end <= 0) { end = 0; return -1; }
+                fill();
+                if (end <= 0) return -1;
             }
             return buf[pos++] & 0xff;
         }
@@ -566,7 +585,18 @@ public final class HttpServer {
         }
         @Override public void close() throws IOException { in.close(); }
         String readHttpHeaders(int max) throws IOException {
-            StringBuilder sb = new StringBuilder(512);
+            if (pos >= end) fill();
+            if (pos >= end) return null;
+            // Fast path: the complete header block is already in our 16 KiB buffer.
+            int start = pos;
+            for (int i = pos; i + 3 < end; i++) {
+                if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                    pos = i + 4;
+                    return new String(buf, start, pos - start, StandardCharsets.ISO_8859_1);
+                }
+            }
+            // Slow path: header spans reads or is unusually large; consume from the current pos.
+            StringBuilder sb = new StringBuilder(1024);
             int prev = -1, state = 0;
             while (true) {
                 int c = read();

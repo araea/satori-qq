@@ -159,11 +159,11 @@ public final class QQClient {
     /** 好友 CoreInfo 缓存与 uin/uid 解析缓存：目录与 @ 都走这里。 */
     private volatile Map<String, Object> friendCoreCache;
     private volatile long friendCoreAtMs;
-    private static final long FRIEND_CACHE_MS = 30_000L;
+    private static final long FRIEND_CACHE_MS = 120_000L;
     private final ConcurrentHashMap<Long, String> uidCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> uinCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, CachedCore> coreInfoCache = new ConcurrentHashMap<>();
-    private static final long CORE_INFO_TTL_MS = 60_000L;
+    private static final long CORE_INFO_TTL_MS = 300_000L;
     private static final class CachedCore {
         final Object value; final long at;
         CachedCore(Object value) { this.value = value; this.at = System.currentTimeMillis(); }
@@ -174,7 +174,7 @@ public final class QQClient {
     private volatile long runtimeAtMs;
     private volatile Object runtimeCached;
     private volatile long runtimeCachedAtMs;
-    private static final long RUNTIME_TTL_MS = 250L;
+    private static final long RUNTIME_TTL_MS = 1_000L;
     private volatile String qqVersionCached = "";
     public static final long MEMBER_CACHE_FRESH_MS = 10 * 60_000L;
     private final Set<Long> groupMemberWarmups =

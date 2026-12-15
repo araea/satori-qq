@@ -6,6 +6,7 @@ import com.satori.qq.net.WsConn;
 import com.satori.qq.qq.QQClient;
 import com.satori.qq.satori.Codec;
 import com.satori.qq.satori.Protocol;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -34,7 +35,7 @@ final class Events {
     private static final int REPLAY_BUFFER = 4096;
 
     /** 重放缓冲里的一条：客户端要的是原样的帧，不必为每一页重新序列化 JSONObject。 */
-    private record Replay(long sn, String payload) {}
+    private record Replay(long sn, byte[] json) {}
 
     private final Cfg cfg;
     private final Identity identity;
@@ -206,7 +207,7 @@ final class Events {
         for (Replay entry : snapshot) {
             if (entry.sn() <= afterSn) continue;
             try {
-                conn.send(entry.payload());
+                conn.sendJsonBytes(entry.json());
             } catch (Throwable ignore) {
                 // 这条连接写不出去了，由心跳回收
             }
@@ -220,6 +221,17 @@ final class Events {
     /** 已经序列化好的 body 直接拼进帧，省掉一次 JSONObject → String。 */
     private static String frameRaw(int op, String bodyJson) {
         return "{\"op\":" + op + ",\"body\":" + bodyJson + "}";
+    }
+
+    private static final byte[] EVENT_PREFIX = "{\"op\":0,\"body\":".getBytes(StandardCharsets.US_ASCII);
+
+    /** 事件帧的 UTF-8 字节：前缀 + JSON body + '}'，不经过 String。 */
+    private static byte[] eventFrame(byte[] bodyJson) {
+        byte[] out = new byte[EVENT_PREFIX.length + bodyJson.length + 1];
+        System.arraycopy(EVENT_PREFIX, 0, out, 0, EVENT_PREFIX.length);
+        System.arraycopy(bodyJson, 0, out, EVENT_PREFIX.length, bodyJson.length);
+        out[out.length - 1] = '}';
+        return out;
     }
 
     // ------------------------------------------------------------------ 发布
@@ -359,14 +371,14 @@ final class Events {
             long n = sn.incrementAndGet();
             body.put("sn", n);
             freshness.observe(body);
-            String json = body.toString();
-            String payload = frameRaw(OP_EVENT, json);
+            byte[] bodyJson = Json.bytes(body);
+            byte[] frame = eventFrame(bodyJson);
             synchronized (recent) {
-                recent.addLast(new Replay(n, payload));
+                recent.addLast(new Replay(n, frame));
                 while (recent.size() > REPLAY_BUFFER) recent.removeFirst();
             }
-            for (WsConn c : identified) c.send(payload);
-            webhooks.deliver(OP_EVENT, json);
+            for (WsConn c : identified) c.sendJsonBytes(frame);
+            if (!webhooks.isEmpty()) webhooks.deliver(OP_EVENT, new String(bodyJson, StandardCharsets.UTF_8));
         }
     }
 
@@ -381,7 +393,7 @@ final class Events {
                 JSONObject body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
                 if (body == null) return;
                 body.put("sn", sn.incrementAndGet());
-                conn.send(frameRaw(OP_EVENT, body.toString()));
+                conn.sendJsonBytes(eventFrame(Json.bytes(body)));
             } catch (Throwable t) {
                 L.e("pending request delivery", t);
             }
@@ -496,10 +508,10 @@ final class Events {
                         .put("type", "login-updated")
                         .put("timestamp", System.currentTimeMillis())
                         .put("login", identity.loginFull());
-                String json = body.toString();
-                String payload = frameRaw(OP_EVENT, json);
-                for (WsConn c : identified) c.send(payload);
-                webhooks.deliver(OP_EVENT, json);
+                byte[] bodyJson = Json.bytes(body);
+                byte[] json = eventFrame(bodyJson);
+                for (WsConn c : identified) c.sendJsonBytes(json);
+                if (!webhooks.isEmpty()) webhooks.deliver(OP_EVENT, new String(bodyJson, StandardCharsets.UTF_8));
             } catch (Throwable t) {
                 L.e("login-updated", t);
             }

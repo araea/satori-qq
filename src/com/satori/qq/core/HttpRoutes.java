@@ -251,30 +251,42 @@ final class HttpRoutes {
         return store.channelVersion(chatType, peer, "");
     }
 
+    private static long mix(long a, long b) {
+        return (a * 0x9E3779B97F4A7C15L) ^ b;
+    }
+
+    private long directoryVersionFor(JSONObject p) {
+        long v = mix(store.directoryVersion(), qq.groupVersion());
+        String gid = p.optString("guild_id", p.optString("group_id", p.optString("channel_id", "")));
+        long g = Ids.parse(gid);
+        if (g != 0) v = mix(v, qq.memberVersion(g));
+        return v;
+    }
+
     private Policy policy(boolean internal, String name, JSONObject p) {
         if (internal) {
             if (name.equals("call") || name.equals("status") || name.equals("stealth")
                     || name.equals("search_probe") || name.equals("request_list")) return NO_CACHE;
-            if (name.equals("capabilities") || name.equals("help")) return new Policy(true, 300_000L, 0);
-            if (name.equals("version")) return new Policy(true, 60_000L, 0);
+            if (name.equals("capabilities") || name.equals("help")) return new Policy(true, Long.MAX_VALUE, 0);
+            if (name.equals("version")) return new Policy(true, 300_000L, 0);
             if (name.equals("compat") || name.equals("selftest")) {
                 if (p.optBoolean("force", false)) return NO_CACHE;
                 return new Policy(true, 1_000L, store.directoryVersion());
             }
             if (name.equals("message_search")) {
                 if (p.optBoolean("refresh", false)) return NO_CACHE;
-                return new Policy(true, 5_000L, messageVersionFor(p));
+                return new Policy(true, 30_000L, messageVersionFor(p));
             }
             if (name.equals("message_context") || name.equals("chat_screenshot")
                     || name.equals("get_forward") || name.equals("voice_to_text")) {
-                return new Policy(true, 5_000L, messageVersionFor(p));
+                return new Policy(true, 60_000L, messageVersionFor(p));
             }
             if (name.equals("reaction_summary")) {
-                return new Policy(true, 2_000L, messageVersionFor(p));
+                return new Policy(true, 5_000L, messageVersionFor(p));
             }
             if (name.equals("title_display") || name.equals("honor_display")) {
                 if (p.has("show") || p.has("enable")) return NO_CACHE;
-                return new Policy(true, 5_000L, store.directoryVersion());
+                return new Policy(true, 60_000L, directoryVersionFor(p));
             }
             if (name.equals("group_settings")) {
                 // Without any write key this is a read of the cached detail.
@@ -283,7 +295,7 @@ final class HttpRoutes {
                         "msg_limit", "intro"}) {
                     if (p.has(writeKey)) return NO_CACHE;
                 }
-                return new Policy(true, 5_000L, store.directoryVersion());
+                return new Policy(true, 60_000L, directoryVersionFor(p));
             }
             ExtraSvc.Spec spec = ExtraSvc.find(name);
             if (spec != null) {
@@ -292,20 +304,21 @@ final class HttpRoutes {
                 if ("group_detail".equals(name) && p.optBoolean("refresh", false)) return NO_CACHE;
                 long ttl = ("group_essence_list".equals(name) || "group_bulletin_get".equals(name)
                         || "group_honor".equals(name) || "fav_emoji_list".equals(name)
-                        || "group_essence_latest".equals(name) || "pskey".equals(name))
-                        ? 2_000L : 5_000L;
-                return new Policy(true, ttl, store.directoryVersion());
+                        || "group_essence_latest".equals(name) || "pskey".equals(name)
+                        || "group_file_list".equals(name) || "group_file_get".equals(name))
+                        ? 10_000L : 60_000L;
+                return new Policy(true, ttl, directoryVersionFor(p));
             }
-            if (Capabilities.isReadAction(name)) return new Policy(true, 5_000L, store.directoryVersion());
+            if (Capabilities.isReadAction(name)) return new Policy(true, 60_000L, directoryVersionFor(p));
             return NO_CACHE;
         }
         switch (name) {
             case "login.get":
-                return new Policy(true, 1_500L, store.loginVersion());
+                return new Policy(true, 10_000L, store.loginVersion());
             case "message.list":
             case "message.get":
             case "reaction.list":
-                return new Policy(true, 5_000L, messageVersionFor(p));
+                return new Policy(true, 120_000L, messageVersionFor(p));
             case "channel.get":
             case "channel.list":
             case "guild.get":
@@ -318,7 +331,7 @@ final class HttpRoutes {
             case "user.get":
             case "friend.list":
                 if (p.optBoolean("refresh", false)) return NO_CACHE;
-                return new Policy(true, 8_000L, store.directoryVersion());
+                return new Policy(true, 60_000L, directoryVersionFor(p));
             default:
                 return NO_CACHE;
         }
@@ -335,7 +348,7 @@ final class HttpRoutes {
     }
 
     private static HttpResult json(Object data) {
-        return HttpResult.json(200, data == null ? "null" : data.toString());
+        return HttpResult.jsonBytes(200, Json.bytes(data == null ? JSONObject.NULL : data));
     }
 
     private JSONObject meta() throws Exception {

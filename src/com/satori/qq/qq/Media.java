@@ -136,18 +136,22 @@ public final class Media {
 
     public static File stageForUpload(File file) {
         if (file == null || !file.isFile()) return null;
+        File out = null;
         try {
             String path = file.getAbsolutePath();
             File dir = uploadRecvDir();
             if (path.startsWith(dir.getAbsolutePath() + "/")) return file;
             String suffix = safeSuffix(file.getName());
             if (suffix.isEmpty()) suffix = ".bin";
-            File out = File.createTempFile("ntm", suffix, dir);
+            out = File.createTempFile("ntm", suffix, dir);
             copyFile(file, out);
-            return out.isFile() && out.length() == file.length() ? out : file;
+            if (out.isFile() && out.length() == file.length()) return out;
+            out.delete();
+            return null;
         } catch (Throwable t) {
+            if (out != null) out.delete();
             if (L.verbose()) L.e("Media.stageForUpload", t);
-            return file;
+            return null;
         }
     }
 

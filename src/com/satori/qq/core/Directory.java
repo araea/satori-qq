@@ -34,7 +34,7 @@ final class Directory {
     private volatile JSONArray friendsCache;
     private volatile long friendsAt;
     private volatile long friendsDirVersion = -1;
-    private static final long DIRECTORY_TTL_MS = 10_000L;
+    private static final long DIRECTORY_TTL_MS = 60_000L;
 
     private static final class MemberPage {
         final JSONArray data;
@@ -255,7 +255,7 @@ final class Directory {
         long now = System.currentTimeMillis();
         long dirVersion = store.directoryVersion();
         JSONArray cached = rawFriendsCache;
-        if (cached != null && rawFriendsDirVersion == dirVersion && now - rawFriendsAt < 30_000L) return cached;
+        if (cached != null && rawFriendsDirVersion == dirVersion && now - rawFriendsAt < 120_000L) return cached;
         JSONArray arr = new JSONArray();
         for (Map.Entry<String, Object> entry : qq.getFriendCoreInfos().entrySet()) {
             Object info = entry.getValue();
@@ -530,7 +530,7 @@ final class Directory {
         long now = System.currentTimeMillis();
         long dirVersion = store.directoryVersion();
         JSONArray cached = friendsCache;
-        if (cached != null && friendsDirVersion == dirVersion && now - friendsAt < 15_000L
+        if (cached != null && friendsDirVersion == dirVersion && now - friendsAt < 60_000L
                 && cached.length() > 0) {
             return cached;
         }

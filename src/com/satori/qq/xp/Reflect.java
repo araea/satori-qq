@@ -37,6 +37,8 @@ public final class Reflect {
         final Class<?> type;
         final List<Class<?>> hierarchy;
         final ConcurrentHashMap<String, Object> fields = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<String, Object> methods0 = new ConcurrentHashMap<>();
+        final ConcurrentHashMap<String, Object> methods0Static = new ConcurrentHashMap<>();
         final ConcurrentHashMap<String, Object> methodsByName = new ConcurrentHashMap<>();
         final ConcurrentHashMap<MethodKey, Object> methods = new ConcurrentHashMap<>();
         final ConcurrentHashMap<CtorKey, Object> ctors = new ConcurrentHashMap<>();
@@ -342,6 +344,23 @@ public final class Reflect {
      */
     private static Method resolve(Class<?> clazz, String name, Class<?>[] actual, boolean staticOnly) {
         ClassCache cache = CACHE.get(clazz);
+        if (actual.length == 0) {
+            ConcurrentHashMap<String, Object> zero = staticOnly ? cache.methods0Static : cache.methods0;
+            Object cached0 = zero.get(name);
+            if (cached0 != null) return cached0 == MISSING ? null : (Method) cached0;
+            Method found0 = null;
+            for (Method m : cache.methodsNamed(name)) {
+                boolean isStatic = Modifier.isStatic(m.getModifiers());
+                if (staticOnly && !isStatic) continue;
+                if (m.getParameterCount() != 0) continue;
+                if (found0 == null || (!isStatic && Modifier.isStatic(found0.getModifiers()))) found0 = m;
+                if (!isStatic) break;
+            }
+            if (found0 != null) methodSetAccessible(found0);
+            Object raced0 = zero.putIfAbsent(name, found0 == null ? MISSING : found0);
+            if (raced0 != null) return raced0 == MISSING ? null : (Method) raced0;
+            return found0;
+        }
         MethodKey key = new MethodKey(name, actual, staticOnly);
         Object cached = cache.methods.get(key);
         if (cached != null) return cached == MISSING ? null : (Method) cached;

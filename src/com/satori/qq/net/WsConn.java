@@ -71,6 +71,12 @@ public final class WsConn {
         }
     }
 
+    /** Send an already UTF-8-encoded JSON payload as a text frame. */
+    public void sendJsonBytes(byte[] json) {
+        if (json == null) return;
+        enqueue(0x1, json);
+    }
+
     void sendPong(byte[] payload) { enqueue(0xA, payload); }
 
     private void enqueue(int opcode, byte[] payload) {

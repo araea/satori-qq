@@ -101,6 +101,7 @@ public final class MsgStore {
     public void touchAll() {
         messageVersion.incrementAndGet();
         directoryVersion.incrementAndGet();
+        loginVersion.incrementAndGet();
     }
 
     /** Per-conversation version for history/message read caches. */

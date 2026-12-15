@@ -1657,7 +1657,10 @@ public final class ExtraSvc {
                     if (local == null || !local.isFile())
                         throw new IllegalArgumentException("cannot resolve upload file");
                     String name = p.optString("name", local.getName());
-                    local = Media.stageForUpload(local);
+                    File staged = Media.stageForUpload(local);
+                    if (staged == null) throw new IllegalArgumentException("cannot read upload file: "
+                            + local.getAbsolutePath() + " (QQ process has no storage access; upload via upload.create)");
+                    local = staged;
                     Object elem = Media.buildGroupFileElement(s.ref, s.qq.getMsgService(), local, name);
                     if (elem == null) throw new IllegalStateException("cannot build group file element");
                     long startedSec = System.currentTimeMillis() / 1000L;

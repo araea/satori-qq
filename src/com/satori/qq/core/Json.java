@@ -2,6 +2,7 @@ package com.satori.qq.core;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
@@ -114,5 +115,145 @@ public final class Json {
         long nextOffset = offset + slice.length();
         if (nextOffset < data.length()) out.put("next", String.valueOf(nextOffset));
         return out;
+    }
+
+    // ------------------------------------------------------------------ UTF-8 JSON writer
+
+    /**
+     * Serialize a JSON value straight to UTF-8 bytes, without the intermediate String/char[] that
+     * JSONObject.toString() allocates. Large list responses (hundreds of KiB) and event frames are
+     * the hot callers; escaping follows RFC 8259, so any JSON parser accepts the output.
+     */
+    public static byte[] bytes(Object value) {
+        try {
+            Bytes out = new Bytes(256);
+            out.value(value);
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return String.valueOf(value).getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static final class Bytes {
+        private static final char[] HEX = "0123456789abcdef".toCharArray();
+        private byte[] buf;
+        private int len;
+
+        Bytes(int cap) { buf = new byte[Math.max(32, cap)]; }
+
+        private void need(int n) {
+            if (len + n <= buf.length) return;
+            int cap = buf.length;
+            while (cap < len + n) cap <<= 1;
+            byte[] next = new byte[cap];
+            System.arraycopy(buf, 0, next, 0, len);
+            buf = next;
+        }
+
+        void ascii(char c) { need(1); buf[len++] = (byte) c; }
+
+        void pair(char a, char b) { need(2); buf[len++] = (byte) a; buf[len++] = (byte) b; }
+
+        void raw(byte[] b, int off, int n) {
+            need(n);
+            System.arraycopy(b, off, buf, len, n);
+            len += n;
+        }
+
+        void raw(String s) {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c > 0x7f) {
+                    byte[] utf = s.substring(i).getBytes(StandardCharsets.UTF_8);
+                    raw(utf, 0, utf.length);
+                    return;
+                }
+                ascii(c);
+            }
+        }
+
+        void string(String s) {
+            ascii('"');
+            int n = s.length();
+            for (int i = 0; i < n; i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '"': pair('\\', '"'); break;
+                    case '\\': pair('\\', '\\'); break;
+                    case '\b': pair('\\', 'b'); break;
+                    case '\f': pair('\\', 'f'); break;
+                    case '\n': pair('\\', 'n'); break;
+                    case '\r': pair('\\', 'r'); break;
+                    case '\t': pair('\\', 't'); break;
+                    default:
+                        if (c < 0x20) {
+                            ascii('\\'); ascii('u');
+                            ascii(HEX[(c >> 12) & 15]); ascii(HEX[(c >> 8) & 15]);
+                            ascii(HEX[(c >> 4) & 15]); ascii(HEX[c & 15]);
+                        } else if (c < 0x80) {
+                            ascii(c);
+                        } else if (c < 0x800) {
+                            need(2);
+                            buf[len++] = (byte) (0xc0 | (c >> 6));
+                            buf[len++] = (byte) (0x80 | (c & 0x3f));
+                        } else if (Character.isHighSurrogate(c) && i + 1 < n
+                                && Character.isLowSurrogate(s.charAt(i + 1))) {
+                            int cp = Character.toCodePoint(c, s.charAt(++i));
+                            need(4);
+                            buf[len++] = (byte) (0xf0 | (cp >> 18));
+                            buf[len++] = (byte) (0x80 | ((cp >> 12) & 0x3f));
+                            buf[len++] = (byte) (0x80 | ((cp >> 6) & 0x3f));
+                            buf[len++] = (byte) (0x80 | (cp & 0x3f));
+                        } else {
+                            need(3);
+                            buf[len++] = (byte) (0xe0 | (c >> 12));
+                            buf[len++] = (byte) (0x80 | ((c >> 6) & 0x3f));
+                            buf[len++] = (byte) (0x80 | (c & 0x3f));
+                        }
+                        break;
+                }
+            }
+            ascii('"');
+        }
+
+        void value(Object v) throws Exception {
+            if (v == null || v == JSONObject.NULL) { raw("null"); return; }
+            if (v instanceof String s) { string(s); return; }
+            if (v instanceof JSONObject o) {
+                ascii('{');
+                boolean first = true;
+                Iterator<?> keys = o.keys();
+                while (keys.hasNext()) {
+                    String key = String.valueOf(keys.next());
+                    if (!o.has(key)) continue;
+                    Object val = o.opt(key);
+                    if (val == null) continue;
+                    if (!first) ascii(',');
+                    first = false;
+                    string(key); ascii(':'); value(val);
+                }
+                ascii('}');
+                return;
+            }
+            if (v instanceof JSONArray a) {
+                ascii('[');
+                int n = a.length();
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) ascii(',');
+                    value(a.opt(i));
+                }
+                ascii(']');
+                return;
+            }
+            if (v instanceof Number || v instanceof Boolean) { raw(String.valueOf(v)); return; }
+            if (v instanceof Character) { string(String.valueOf(v)); return; }
+            string(String.valueOf(v));
+        }
+
+        byte[] toByteArray() {
+            byte[] out = new byte[len];
+            System.arraycopy(buf, 0, out, 0, len);
+            return out;
+        }
     }
 }

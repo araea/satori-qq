@@ -1569,9 +1569,20 @@ public final class ExtraSvc {
         // getGroupFileInfo(groupCode, fileId, IGroupFileInfoCallback) —— 单个群文件的
         // 详情（含已下载的本地路径）。
         reg("group_file_get", NONE, false, "guild_id, file_id",
-                (s, p) -> s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
-                        (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", groupOf(p),
-                                p.optString("file_id", ""), cb)));
+                (s, p) -> {
+                    Result r = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
+                            (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", groupOf(p),
+                                    p.optString("file_id", ""), cb), 2_500L);
+                    // On 9.5.0 this callback can stay silent for root files that are already in
+                    // the directory cache; fall back to the cached listing so the action still
+                    // answers with real metadata instead of waiting 15 seconds.
+                    if (!r.ok() && r.payload == null) {
+                        JSONObject item = s.findGroupFileInListing(groupOf(p), p.optString("file_id", ""));
+                        if (item != null) return new JSONObject().put("ok", true).put("code", 0).put("msg", "")
+                                .put("data", new JSONObject().put("fileInfo", item));
+                    }
+                    return r;
+                });
 
         // 群文件列表：内核 getGroupFileList，结果从 onGroupFileInfoUpdate 按请求号取回；
         // 翻页循环在 listGroupFiles 里。
@@ -1622,23 +1633,44 @@ public final class ExtraSvc {
                         }
                     });
                     try {
-                        boolean arrived = wait.latch.await(3, TimeUnit.MINUTES);
+                        boolean arrived = wait.latch.await(5, TimeUnit.SECONDS);
                         String path = wait.path;
                         long err = wait.errorCode;
+                        int code = arrived ? (int) err : -1;
+                        String message = arrived ? wait.errorMessage : "";
+                        // 9.5.0 can keep the download callback silent for cached root files.
+                        // Fall back to transGroupFile, which returns the saved path directly.
                         if (!arrived || err != 0 || path.isEmpty()) {
-                            // 完成通知没来（或没等满）：问一下本地路径，下载完的东西在那儿。
-                            Result info = s.call(s.svc("richmedia"), GROUP_FILE_INFO_CB, "getGroupFileInfo",
-                                    (svc2, cb) -> s.ref.call(svc2, "getGroupFileInfo", g, fileId, cb));
-                            if (info.ok() && info.payload != null) {
-                                Object fi = s.ref.get(info.payload, "fileInfo");
-                                if (fi == null) fi = info.payload;
-                                String local = Ref.asStr(s.ref.get(fi, "localPath"));
-                                if (!local.isEmpty()) { path = local; err = 0; }
+                            Result trans = s.call(s.svc("richmedia"), TRANS_GROUP_FILE_CB, "transGroupFile",
+                                    (svc2, cb) -> s.ref.call(svc2, "transGroupFile", g, fileId, cb), 25_000L);
+                            if (trans.ok() && trans.payload != null) {
+                                Object result = s.ref.getOrNull(trans.payload, "result");
+                                int ret = result == null ? 0 : Ref.asInt(s.ref.getOrNull(result, "retCode"));
+                                String saved = Ref.asStr(s.ref.getOrNull(trans.payload, "saveFilePath"));
+                                if (ret == 0 && !saved.isEmpty()) {
+                                    path = saved;
+                                    err = 0;
+                                    code = 0;
+                                    message = "";
+                                } else if (ret != 0) {
+                                    code = ret;
+                                    message = Ref.asStr(s.ref.getOrNull(result, "retMsg"));
+                                }
+                            }
+                        }
+                        if ((err != 0 || path.isEmpty()) && s.svc("richmedia") != null) {
+                            JSONObject item = s.findGroupFileInListing(g, fileId);
+                            String local = item == null ? "" : item.optString("localPath", "");
+                            if (!local.isEmpty() && new File(local).isFile()) {
+                                path = local;
+                                err = 0;
+                                code = 0;
+                                message = "";
                             }
                         }
                         JSONObject out = new JSONObject();
                         out.put("ok", err == 0 && !path.isEmpty())
-                                .put("code", (int) err).put("msg", err == 0 ? "" : wait.errorMessage)
+                                .put("code", code).put("msg", message == null ? "" : message)
                                 .put("file_id", fileId).put("file_name", name[0])
                                 .put("file_size", meta[1]).put("path", path);
                         if (!arrived) out.put("assumed", true);
@@ -2799,6 +2831,20 @@ public final class ExtraSvc {
                         .put("ownerMatchCount", Ref.asInt(ref.get(result, "ownerMatchCount")))
                         .put("syncCookie", Ref.asStr(ref.get(result, "syncCookie")))
                         .put("scanned", scanned).put("word", word).put("source", "by_word"));
+    }
+
+    /** Look up one group file in the cached root listing by fileId. */
+    private JSONObject findGroupFileInListing(long group, String fileId) throws Exception {
+        if (group == 0 || fileId == null || fileId.isEmpty()) return null;
+        Object listed = listGroupFiles(group, "/", 0, 200);
+        if (!(listed instanceof JSONObject out)) return null;
+        JSONArray items = out.optJSONArray("items");
+        if (items == null) return null;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item != null && fileId.equals(item.optString("fileId", ""))) return item;
+        }
+        return null;
     }
 
     /** Check whether an upload actually landed by listing the group root (used when no notify arrives). */

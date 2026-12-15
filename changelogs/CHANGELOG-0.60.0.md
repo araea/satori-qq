@@ -4,11 +4,11 @@
 
 - `internal/compat` 新增 `methods` 表：按接口、方法名与参数个数核对 74 个关键内核入口；升级后第一眼就能看到方法签名失配，不必等动作超时。
 - `internal/compat` 静态自检 268/268 通过（9.5.0 安装包：类型 101、服务 7、结构体 27、回调 45、QQ 侧 10、方法 74、生命周期 3、pskey 1）。
-- `group_file_download` 的 `onlyDownloadFile` 按 9.5.0 的真实三参数形状调用（`Contact, fileUuid, ArrayList<DownloadGroupFileParams>`），不再在真正下载时抛 `NoSuchMethodError`。
+- `group_file_download` 的 `onlyDownloadFile` 按 9.5.0 的真实三参数形状调用（`Contact, fileUuid, ArrayList<DownloadGroupFileParams>`），不再在真正下载时抛 `NoSuchMethodError`；5 秒无完成通知时改走 `transGroupFile` 的 `saveFilePath`，再退到群文件列表里的 `localPath`。`group_file_get` 的 `getGroupFileInfo` 在 9.5.0 对已缓存根目录文件可能不回调，2.5 秒后从群文件列表补答案。
 - `group_file_upload` 完成通知按 `fileId`、`commonFileInfo.fileName`、`filePath` 尾段与登记名四路匹配；20 秒没有完成通知时改为列群文件核实，不再让 HTTP 请求卡三分钟。
 - `group_ext_list` 的 `force=true` 在 9.5.0 上若只推到缓存列表，1.5 秒后自动退回缓存的 `force=false` 查询并标 `stale`，不再固定等 6 秒超时。
 - `honor_display` 不带 `show`/`enable` 时恢复为纯读，不再默认写群设置（与 `title_display` 和文档一致）；`group_settings` 只读模式在详情缓存缺失时自行拉一次。
-- `like` 的 JCE 回包解析兼容长度头包含/不包含自身、通道已剥头以及字符串形态的字节值；解析失败时带回原始十六进制片段便于定位。
+- `like` 的 JCE 回包解析兼容 9.5.0 的嵌套 `sBuffer`（`{"RespFavorite":{"QQService.RespFavorite":bytes}}`）、长度头包含/不包含自身、通道已剥头以及字符串形态的字节值；解析失败时带回原始十六进制片段便于定位。
 - `guild.member.list` 过滤已删除（`isDelete=true`）与 uin=0 的幽灵成员，不再出现 `user.id = "0"` 的条目。
 - 图片双通道下载取消时不再把 `InterruptedIOException` 当错误刷 logcat；发送图片不再在正常路径写错误日志。
 

@@ -236,16 +236,30 @@ public final class Jce {
                 lastProblem = "sBuffer empty"; continue;
             }
             Object v = m.containsKey(key) ? m.get(key) : m.values().iterator().next();
-            byte[] struct = asBytes(v);
-            if (struct == null) {
+            for (int depth = 0; depth < 6; depth++) {
+                byte[] struct = asBytes(v);
+                if (struct != null) {
+                    Object top;
+                    try { top = read(struct).get(0); }
+                    catch (Throwable badStruct) { lastProblem = String.valueOf(badStruct); break; }
+                    if (top instanceof Map) return (Map<Integer, Object>) top;
+                    lastProblem = "struct is " + typeOf(top);
+                    break;
+                }
+                if (v instanceof Map<?, ?> nested && !nested.isEmpty()) {
+                    Object next = null;
+                    for (Map.Entry<?, ?> entry : nested.entrySet()) {
+                        String k = String.valueOf(entry.getKey());
+                        if (k.equals(key) || k.endsWith("." + key)) { next = entry.getValue(); break; }
+                    }
+                    if (next == null) next = nested.values().iterator().next();
+                    v = next;
+                    continue;
+                }
                 lastProblem = "value is " + typeOf(v);
-                continue;
+                break;
             }
-            Object top;
-            try { top = read(struct).get(0); }
-            catch (Throwable badStruct) { lastProblem = String.valueOf(badStruct); continue; }
-            if (top instanceof Map) return (Map<Integer, Object>) top;
-            lastProblem = "struct is " + typeOf(top);
+            if (lastProblem.isEmpty()) continue;
         }
         throw new IllegalArgumentException("WUP reply decode failed: "
                 + (lastProblem.isEmpty() ? "missing sBuffer" : lastProblem));

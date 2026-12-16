@@ -365,7 +365,7 @@ final class Directory {
         if (joined > 0) out.put("joined_at", joined * 1000);
         long spoke = Ref.asLong(qq.ref.getOrNull(member, "lastSpeakTime"));
         out.put("last_sent_at", Math.max(0, spoke) * 1000);
-        long level = Ref.asLong(qq.ref.getOrNull(member, "memberLevel"));
+        long level = chatLevelOf(qq.ref, member);
         if (level > 0) out.put("level", level);
         return out;
     }
@@ -399,12 +399,24 @@ final class Directory {
                 .put("area", "")
                 .put("join_time", Ref.asInt(qq.ref.get(member, "joinTime")))
                 .put("last_sent_time", Ref.asInt(qq.ref.get(member, "lastSpeakTime")))
-                .put("level", String.valueOf(Ref.asInt(qq.ref.get(member, "memberLevel"))))
+                .put("level", String.valueOf(chatLevelOf(qq.ref, member)))
                 .put("role", role)
                 .put("unfriendly", false)
                 .put("title", Ref.asStr(qq.ref.get(member, "memberSpecialTitle")))
                 .put("title_expire_time", Ref.asLong(qq.ref.get(member, "specialTitleExpireTime")))
                 .put("card_changeable", true);
+    }
+
+    /**
+     * 群聊等级：QQ 9.x 的成员表把真正的群聊等级放在 memberRealLevel（客户端自己的
+     * TroopMemberInfo.realLevel / 群等级头衔都读它）；memberLevel 是旧字段，可能滞后一档。
+     * 读到真实等级时优先用它，读不到再回落旧字段，兼容字段暂时缺失的版本。
+     */
+    static long chatLevelOf(Ref ref, Object member) {
+        if (member == null) return 0;
+        long real = Ref.asLong(ref.getOrNull(member, "memberRealLevel"));
+        if (real > 0) return real;
+        return Ref.asLong(ref.getOrNull(member, "memberLevel"));
     }
 
     private static String roleName(Object roleEnum) {

@@ -118,8 +118,10 @@ public final class StatusNotice {
         if (nm == null) return "no-nm";
         boolean en;
         try { en = nm.areNotificationsEnabled(); } catch (Throwable t) { en = true; }
-        boolean posted = en && !lastKey.isEmpty() && stillPosted();
-        return (en ? "enabled" : "disabled") + "/posted=" + (posted ? "yes" : "no")
+        Boolean alive = en && !lastKey.isEmpty() ? stillPosted() : Boolean.FALSE;
+        String posted = alive == Boolean.TRUE ? "yes"
+                : alive == null && lastPostedAt > 0 ? "unknown" : "no";
+        return (en ? "enabled" : "disabled") + "/posted=" + posted
                 + "/chan=" + channel + "/fg=" + (foreground ? "1" : "0") + "/repairs=" + repostCount;
     }
 
@@ -345,7 +347,8 @@ public final class StatusNotice {
         if (foreground) return; // the watchdog owns the alive check while QQ is on screen
         if (now - lastAliveCheckMs < ALIVE_CHECK_MS) return;
         lastAliveCheckMs = now;
-        if (stillPosted()) {
+        Boolean alive = stillPosted();
+        if (alive != Boolean.FALSE) {
             misses = 0;
             missingSincePost = false;
             return;
@@ -404,21 +407,22 @@ public final class StatusNotice {
     /**
      * Whether our own entry is still posted. {@link NotificationManager#getActiveNotifications()}
      * only ever returns the calling app's notifications, so no listener permission is involved.
-     * On failure we assume it is alive — a wrong guess then is a missing entry, not a repost loop.
+     * Some ROMs reject or break this query; then the answer is unknown (null) instead of a lie,
+     * and the lifecycle-triggered repair plus a low-frequency verify-post keep the entry alive.
      */
-    private boolean stillPosted() {
-        if (nm == null) return true;
+    private Boolean stillPosted() {
+        if (nm == null) return null;
         try {
             StatusBarNotification[] active = nm.getActiveNotifications();
-            if (active == null) return true;
+            if (active == null) return null;
             String pkg = ctx == null ? null : ctx.getPackageName();
             for (StatusBarNotification sbn : active) {
                 if (sbn == null || sbn.getId() != NOTIFY_ID) continue;
-                if (pkg == null || pkg.equals(sbn.getPackageName())) return true;
+                if (pkg == null || pkg.equals(sbn.getPackageName())) return Boolean.TRUE;
             }
-            return false;
+            return Boolean.FALSE;
         } catch (Throwable t) {
-            return true;
+            return null;
         }
     }
 
@@ -431,10 +435,12 @@ public final class StatusNotice {
                     return;
                 }
                 long now = SystemClock.elapsedRealtime();
-                if (lastView != null && !stillPosted()) {
+                Boolean alive = stillPosted();
+                if (lastView != null && (alive == Boolean.FALSE
+                        || (alive == null && lastPostedAt > 0 && now - lastPostedAt >= 60_000L))) {
                     noteMissing(now);
                     post(lastView, false);
-                } else {
+                } else if (alive == Boolean.TRUE) {
                     misses = 0;
                     missingSincePost = false;
                 }
@@ -455,21 +461,35 @@ public final class StatusNotice {
         watchScheduled = false;
     }
 
-    /** Immediate check after an Activity resumes — QQ clears notifications around this point. */
+    private final Runnable repairShort = this::repairNow;
+    private final Runnable repairLong = this::repairNow;
+
+    /** Force a repair attempt when the system says the entry is gone (or cannot tell). */
+    private void repairNow() {
+        synchronized (StatusNotice.this) {
+            if (!active || lastView == null) return;
+            Boolean alive = stillPosted();
+            if (alive == Boolean.TRUE) {
+                misses = 0;
+                missingSincePost = false;
+                return;
+            }
+            noteMissing(SystemClock.elapsedRealtime());
+            post(lastView, false);
+        }
+    }
+
+    /**
+     * Immediate repair after an Activity resumes — QQ clears its own notifications around this
+     * point. Two delayed attempts cover both QQ's cancel timing and ROMs where
+     * getActiveNotifications() cannot confirm the entry.
+     */
     private void reassertSoon() {
         if (handler == null) return;
-        handler.post(() -> {
-            synchronized (StatusNotice.this) {
-                if (!active || lastView == null) return;
-                if (stillPosted()) {
-                    misses = 0;
-                    missingSincePost = false;
-                } else {
-                    noteMissing(SystemClock.elapsedRealtime());
-                    post(lastView, false);
-                }
-            }
-        });
+        handler.removeCallbacks(repairShort);
+        handler.removeCallbacks(repairLong);
+        handler.postDelayed(repairShort, 300L);
+        handler.postDelayed(repairLong, 1000L);
     }
 
     /** QQ's own Activity callbacks: the only public signal that the host came to the front. */
@@ -518,6 +538,10 @@ public final class StatusNotice {
         misses = 0;
         missingSincePost = false;
         stopWatch();
+        if (handler != null) {
+            handler.removeCallbacks(repairShort);
+            handler.removeCallbacks(repairLong);
+        }
         if (nm == null) return;
         try {
             nm.cancel(NOTIFY_ID);

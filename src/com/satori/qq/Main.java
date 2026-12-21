@@ -1,7 +1,9 @@
 package com.satori.qq;
 
+import android.app.Application;
 import com.satori.qq.core.MsgStore;
 import com.satori.qq.core.SatoriHub;
+import com.satori.qq.qq.ActivityState;
 import com.satori.qq.qq.EnvProbe;
 import com.satori.qq.qq.Keepalive;
 import com.satori.qq.qq.QQClient;
@@ -27,7 +29,7 @@ public final class Main {
      * @param process 进程名，主进程就是包名本身
      * @param config  模块目录里 config.json 的原文（native 读出）；没有时为 null
      */
-    public static void onHostReady(ClassLoader host, String process, String config) {
+    public static void onHostReady(ClassLoader host, String process, String config, Application app) {
         if (started) return;
         started = true;
 
@@ -52,10 +54,11 @@ public final class Main {
             }
 
             EnvProbe.hold(host);
+            ActivityState.install(app);
             Keepalive.setEnabled(cfg.enabled);
             L.i("bridge loading in process " + process);
             MsgStore store = new MsgStore();
-            QQClient qq = new QQClient(host, true);
+            QQClient qq = new QQClient(host, true, app);
             SatoriHub hub = new SatoriHub(cfg, qq, store);
             hub.start();
             qq.installHooks();

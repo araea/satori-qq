@@ -852,16 +852,17 @@ static jboolean NativeInstallSsoHook(JNIEnv *env, jclass, jobject loader) {
 
 // ---- 引导 ------------------------------------------------------------------------
 
-static bool StartJava(JNIEnv *env, jobject loader, jobject host, const char *process) {
+static bool StartJava(JNIEnv *env, jobject loader, jobject host, jobject app, const char *process) {
     jclass boot = LoadClass(env, loader, "com.satori.qq.Boot");
     if (boot == nullptr) {
         LOGE("com.satori.qq.Boot not found in the embedded dex");
         return false;
     }
-    jmethodID start =
-        env->GetStaticMethodID(boot, "start", "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/String;)V");
+    jmethodID start = env->GetStaticMethodID(
+        boot, "start",
+        "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/app/Application;)V");
     if (start == nullptr) {
-        LOGE("Boot.start(String, ClassLoader, String) not found");
+        LOGE("Boot.start(String, ClassLoader, String, Application) not found");
         return false;
     }
 
@@ -885,7 +886,7 @@ static bool StartJava(JNIEnv *env, jobject loader, jobject host, const char *pro
 
     jstring proc = env->NewStringUTF(process);
     jstring config = g_config[0] ? env->NewStringUTF(g_config) : nullptr;
-    env->CallStaticVoidMethod(boot, start, proc, host, config);
+    env->CallStaticVoidMethod(boot, start, proc, host, config, app);
     env->DeleteLocalRef(proc);
     if (config != nullptr) env->DeleteLocalRef(config);
     if (env->ExceptionCheck()) {
@@ -938,7 +939,7 @@ static void *BootstrapThread(void *) {
     }
 
     NLog("StartJava(%s)", g_process);
-    StartJava(env, loader, host, g_process);
+    StartJava(env, loader, host, app, g_process);
     ReleaseEnv(attached);
     return nullptr;
 }

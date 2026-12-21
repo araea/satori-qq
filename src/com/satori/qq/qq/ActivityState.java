@@ -1,0 +1,104 @@
+package com.satori.qq.qq;
+
+import android.app.Activity;
+import android.app.Application;
+import android.os.Bundle;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
+/**
+ * 宿主当前真正前台可见的 Activity。
+ *
+ * <p>旧实现在每次探针里扫描 {@code ActivityManager.getAppTasks()} 的所有任务，只要任意一个任务的
+ * 栈顶是 LoginActivity 就判「登录页在顶上」。任务列表里还留着历史/后台任务：用户登录成功后，
+ * 某些 QQ 版本或 ROM 会把一个 LoginActivity 任务留在最近任务里，于是 online 永远为 false，
+ * 服务明明已经监听端口，管理页却一直停在「等待登录」。
+ *
+ * <p>这里只认生命周期回调里真正 resumed 的 Activity。resumed 集合为空（应用在后台）不算登录页；
+ * 被暂停、停止或销毁的 LoginActivity 也不会再拖住状态。回调在模块启动时注册一次，进程内共用。
+ */
+public final class ActivityState {
+
+    private static final Object LOCK = new Object();
+    private static final Set<Activity> RESUMED =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    private static volatile boolean registered;
+    private static volatile String topClass = "";
+    private static volatile long updatedAtMs;
+
+    private ActivityState() {}
+
+    public static void install(Application app) {
+        if (app == null || registered) return;
+        synchronized (LOCK) {
+            if (registered) return;
+            try {
+                app.registerActivityLifecycleCallbacks(new Callbacks());
+                registered = true;
+            } catch (Throwable ignore) {
+                // Some wrapped contexts reject the callback registration; the fallback probe
+                // (MobileQQ.getResumeActivity) still answers the same question.
+            }
+        }
+    }
+
+    public static boolean registered() {
+        return registered;
+    }
+
+    /** True only while a LoginActivity is actually resumed in the foreground. */
+    public static boolean loginVisible() {
+        synchronized (LOCK) {
+            for (Activity activity : RESUMED) {
+                if (isLogin(activity.getClass().getName())) return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isLogin(String className) {
+        if (className == null || className.isEmpty()) return false;
+        return "com.tencent.mobileqq.activity.LoginActivity".equals(className)
+                || className.endsWith(".LoginActivity");
+    }
+
+    /** Simple class name of the most recently resumed Activity, for diagnostics only. */
+    public static String topClass() {
+        String name = topClass;
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot + 1) : name;
+    }
+
+    public static long updatedAtMs() {
+        return updatedAtMs;
+    }
+
+    private static final class Callbacks implements Application.ActivityLifecycleCallbacks {
+        @Override public void onActivityCreated(Activity activity, Bundle state) {}
+        @Override public void onActivityStarted(Activity activity) {}
+        @Override public void onActivityResumed(Activity activity) {
+            synchronized (LOCK) {
+                RESUMED.add(activity);
+                topClass = activity.getClass().getName();
+                updatedAtMs = System.currentTimeMillis();
+            }
+        }
+        @Override public void onActivityPaused(Activity activity) {
+            synchronized (LOCK) {
+                RESUMED.remove(activity);
+            }
+        }
+        @Override public void onActivityStopped(Activity activity) {
+            synchronized (LOCK) {
+                RESUMED.remove(activity);
+            }
+        }
+        @Override public void onActivityDestroyed(Activity activity) {
+            synchronized (LOCK) {
+                RESUMED.remove(activity);
+            }
+        }
+        @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
+    }
+}

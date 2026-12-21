@@ -1,11 +1,13 @@
-// 知弦管理页：服务是否就绪 → 断在哪一环 → 下一步做什么，然后是连接地址、设置、开关、常驻守护、更新与诊断。
-// 判定规则沿用原知弦应用的 Status：拿不到数据时只说「未知」或「未连接」，绝不沿用上一次的在线结论。
+// 知弦管理页：先回答「好了没有、卡在哪、下一步做什么」，再给连接地址、设置、开关、守护、更新与诊断。
+// 在线判定不把「端口在监听」偷换成「已经在线」：拿不到实时数据时只说未连接，不用上一次的结论。
 import {
   ctl, fromB64, toB64, parseJson, h, icon, setText, section, note, group, item, switchItem, button, iconButton,
-  hero as makeHero, dataList, snack, confirmDialog, copy, topBar, poll, duration, updates,
+  barButton, hero as makeHero, stepper, dataList, snack, confirmDialog, copy, topBar, poll, duration, updates,
 } from './kit.js';
 
 const DEFAULT_PORT = 3001;
+/** 本模块点名的 QQ 内核接口面构建号；桥接未就绪时用来提示「可能随 QQ 更新变化」。 */
+const SUPPORTED_QQ_CODE = 17430;
 /** 管理页能改的开关：键、标题、说明。其余键（高级选项）保存时原样保留。 */
 const SWITCHES = [
   ['manual_self_messages', '投递手机上手动发的消息', '你在 QQ 里亲手发的消息也作为事件投递，作者为独立身份 qq-client:账号，方便测试机器人。'],
@@ -39,6 +41,9 @@ function readProbe(r) {
 const cfg = () => S.config || {};
 const port = () => (Number.isInteger(cfg().port) ? cfg().port : DEFAULT_PORT);
 const revision = () => Number(cfg().revision) || 0;
+const detail = () => S.health?.online_detail || {};
+const qqCode = () => Number(S.health?.qq_version_code || S.d?.qqCode) || 0;
+const qqMismatch = () => qqCode() > 0 && qqCode() !== SUPPORTED_QQ_CODE;
 
 function state() {
   if (!S.checked) return 'checking';
@@ -52,7 +57,13 @@ function state() {
   if (!hz) return d.installed ? (d.pid ? (d.frozen ? 'frozen' : 'unreachable') : 'stopped') : 'no-qq';
   if (hz.config_status === 'module-invalid') return 'config-bad';
   if (!hz.listening) return 'not-listening';
-  if (!hz.online) return 'logged-out';
+  if (!hz.online) {
+    const reason = detail().reason || '';
+    if (['session-missing', 'msg-service-missing', 'listener-missing'].includes(reason)) return 'bridge-wait';
+    if (reason === 'account-unknown') return 'identifying';
+    if (!reason && hz.session && !String(hz.session).startsWith('ready')) return 'bridge-wait';
+    return 'logged-out';
+  }
   return 'ready';
 }
 
@@ -74,6 +85,7 @@ async function act(args, fail, done) {
 }
 
 const openQQ = () => act(['open'], '没能打开 QQ');
+const openNotifySettings = () => act(['notify-settings'], '没能打开通知设置');
 
 async function relaunch() {
   S.relaunching = true;
@@ -91,12 +103,39 @@ async function stopQQ() {
   }
 }
 
+const copyYaml = () => copy(`plugins:
+  server:
+    port: 5140
+    selfUrl: 'http://127.0.0.1:5140'
+  assets-local: {}
+  adapter-satori:
+    endpoint: 'http://127.0.0.1:${port()}'
+    token: '${cfg().token || ''}'`, 'Koishi 接入配置');
+
 // ---------------------------------------------------------------- 结论
+
+const copyDiagAction = { label: '复制诊断', icon: 'copy', kind: 'tonal', run: () => copy(report(), '诊断报告') };
+
+function bridgeDetail(reason) {
+  const hz = S.health || {};
+  const version = `${hz.qq_version || S.d?.qqVersion || '未知'}${hz.qq_version_code || S.d?.qqCode ? `（${hz.qq_version_code || S.d?.qqCode}）` : ''}`;
+  if (reason === 'msg-service-missing') {
+    return 'QQ 内核会话已经拿到，但消息服务还没有返回。通常是在 QQ 启动过程中，稍等片刻或重新启动 QQ 即可。';
+  }
+  if (reason === 'listener-missing') {
+    const err = detail().listener_error ? `现场：${String(detail().listener_error).slice(0, 120)}。` : '';
+    return `QQ 内核会话已经拿到，但消息监听还没有挂上。${err}重新启动 QQ 通常可以恢复；若反复出现，请复制诊断报告反馈。`;
+  }
+  if (qqMismatch()) {
+    return `知弦已注入并监听端口，但还没拿到 QQ ${version} 的 NT 会话。当前模块按 QQ 9.5.0（17430）适配，QQ 更新后内核入口可能变化；请先重新启动 QQ，仍无恢复就复制诊断报告反馈。`;
+  }
+  return `知弦已注入并监听端口，但还没拿到 QQ ${version} 的 NT 会话。重新启动 QQ 通常可以恢复；若 QQ 刚升级，可能需要等待模块适配。`;
+}
 
 function heroLine() {
   const hz = S.health;
-  const open = { label: '打开 QQ', run: openQQ };
-  const restart = { label: '重新启动 QQ', run: relaunch };
+  const open = { label: '打开 QQ', run: openQQ, icon: 'open' };
+  const restart = { label: '重新启动 QQ', run: relaunch, icon: 'restart' };
   switch (state()) {
     case 'checking': return { tone: 'neutral', title: '正在检查', detail: '正在连接 QQ 里的知弦服务…' };
     case 'no-root': return { tone: 'error', title: '需要在 root 管理器里打开', detail: '这个页面通过 KernelSU / APatch 的模块网页界面执行 root 命令；在模块列表里点知弦打开它。' };
@@ -105,41 +144,75 @@ function heroLine() {
     case 'module-off': return S.d.removing
       ? { tone: 'warning', title: '模块将被卸载', detail: '知弦模块已标记为卸载，重启手机后移除。要保留它，在模块列表里撤销卸载。' }
       : { tone: 'warning', title: '模块已停用', detail: '在模块列表里重新启用知弦，然后重启手机。' };
-    case 'disabled': return { tone: 'neutral', title: '已关闭', detail: '模块开关已关闭：不监听端口、不显示通知、不保活，和没有安装时一样。', actions: [{ label: '开启模块', run: () => setEnabled(true) }] };
+    case 'disabled': return { tone: 'neutral', title: '已关闭', detail: '模块开关已关闭：不监听端口、不显示通知、不保活，和没有安装时一样。', actions: [{ label: '开启模块', run: () => setEnabled(true), icon: 'power' }] };
     case 'relaunching': return { tone: 'neutral', title: '正在重新启动 QQ', detail: '新设置随 QQ 启动生效；服务恢复后，客户端会自动重连。' };
     case 'no-qq': return { tone: 'error', title: '没有安装 QQ', detail: '知弦运行在 QQ 里，请先安装 QQ。' };
     case 'stopped': return { tone: 'warning', title: 'QQ 没有在运行', detail: '知弦服务随 QQ 启动。打开 QQ 后服务随之恢复。', actions: [open] };
     case 'frozen': return { tone: 'warning', title: 'QQ 被系统冻结了', detail: 'QQ 退到后台后被系统冻结，服务随之暂停。开启常驻守护后，看守会在冻结时立即解冻。', actions: [open] };
-    case 'unreachable': return { tone: 'error', title: '未连接', detail: d().updatePending ? '模块更新已经刷入但还没生效。重启手机后再试。' : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；若重启 QQ 仍未恢复，请检查 Zygisk Next 是否已启用应用模块。', actions: [restart] };
+    case 'unreachable': return {
+      tone: 'error', title: '未连接',
+      detail: S.d.updatePending ? '模块更新已经刷入但还没生效。重启手机后再试。' : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；若重启 QQ 仍未恢复，请检查 Zygisk Next 是否已启用应用模块。',
+      actions: [restart, copyDiagAction],
+    };
     case 'config-bad': return { tone: 'error', title: '设置文件无效', detail: '模块目录里的 config.json 读不出来，服务保持关闭。在下面的设置里重新保存一次，再重新启动 QQ。', actions: [restart] };
-    case 'not-listening': return { tone: 'warning', title: '服务待恢复', detail: '模块已经加载，但本机端口还没有就绪。重新启动 QQ 通常可以恢复。', actions: [restart] };
-    case 'logged-out': return { tone: 'warning', title: '等待登录', detail: '本机服务已就绪。在 QQ 里登录账号后，客户端就能收发消息。', actions: [open] };
+    case 'not-listening': return { tone: 'warning', title: '服务端口未就绪', detail: `模块已经加载，但本机端口 ${S.healthPort || port()} 还没有就绪。重新启动 QQ 通常可以恢复。`, actions: [restart, copyDiagAction] };
+    case 'bridge-wait': return {
+      tone: 'error', title: '内核通道未就绪',
+      detail: bridgeDetail(detail().reason || 'session-missing'),
+      actions: [restart, copyDiagAction],
+    };
+    case 'identifying': return {
+      tone: 'warning', title: '正在识别账号',
+      detail: 'QQ 内核已经接通，正在读取当前账号信息。通常一两秒内完成；若长时间停留，重新启动 QQ。',
+      actions: [restart, copyDiagAction],
+    };
+    case 'logged-out': {
+      const reason = detail().reason || '';
+      const text = reason === 'login-screen'
+        ? 'QQ 正停在登录页。完成登录后服务会自动恢复。'
+        : reason === 'runtime-logout'
+          ? 'QQ 已退出登录。在 QQ 里重新登录后，客户端就能收发消息。'
+          : '本机服务已就绪，但 QQ 还没有可用的登录账号。打开 QQ 登录后自动恢复。';
+      return { tone: 'warning', title: '等待登录', detail: text, actions: [open] };
+    }
     default: {
-      const clients = hz.connections || 0;
-      return { tone: 'success', title: '连接就绪', detail: clients ? `${clients} 个 Satori 客户端已接入。` : 'QQ 与本机服务都已就绪，正在等待 Satori 客户端接入。' };
+      const clients = hz?.connections || 0;
+      return {
+        tone: 'success', title: '连接就绪',
+        detail: clients ? `${clients} 个 Satori 客户端已接入。` : 'QQ 与本机服务都已就绪，正在等待 Satori 客户端接入。',
+      };
     }
   }
 }
 
-const d = () => S.d;
-const STEP = { ok: ['ok', 'ok'], wait: ['pending', 'wait'], fail: ['error', 'fail'], unknown: ['info', ''] };
-
-function steps() {
-  const st = state();
+function chainItems() {
   const hz = S.health;
-  if (!hz || ['disabled', 'checking', 'no-root', 'relaunching'].includes(st)) {
-    const service = ['unreachable', 'frozen', 'not-listening'].includes(st) ? (st === 'frozen' ? 'wait' : 'fail') : 'unknown';
-    const values = st === 'disabled' ? ['—', '模块已关闭', '—'] : st === 'checking' || st === 'relaunching' ? ['检查中', '检查中', '检查中']
-      : st === 'stopped' ? ['—', '随 QQ 启动', '—'] : st === 'frozen' ? ['—', '随 QQ 冻结而暂停', '—'] : ['未知', '未连接', '未知'];
-    return [['unknown', service, 'unknown'], values];
+  const st = state();
+  const od = detail();
+  if (!hz || ['disabled', 'checking', 'no-module', 'module-pending', 'module-off', 'no-root', 'relaunching', 'config-bad'].includes(st)) {
+    const values = st === 'disabled' || st === 'module-off' ? ['—', '模块未运行', '—']
+      : st === 'checking' || st === 'relaunching' ? ['检查中', '检查中', '检查中']
+      : ['—', '随 QQ 启动', '—'];
+    const tones = ['info', st === 'disabled' || st === 'module-off' ? 'wait' : 'info', 'info'];
+    return ['QQ 账号', '本机服务', 'Satori 客户端'].map((title, i) => ({ tone: tones[i], title, sub: values[i] }));
   }
-  const clients = hz.connections || 0;
   const p = S.healthPort || port();
+  const clients = Number(hz.connections) || 0;
+  let account;
+  if (hz.online) account = { tone: 'ok', sub: `已登录${hz.self_id ? `（${hz.self_id}）` : ''}` };
+  else if (od.reason === 'login-screen') account = { tone: 'wait', sub: '停在登录页' };
+  else if (od.reason === 'runtime-logout') account = { tone: 'wait', sub: '已退出登录' };
+  else if (od.reason === 'account-unknown') account = { tone: 'wait', sub: '正在识别账号' };
+  else if (['session-missing', 'msg-service-missing', 'listener-missing'].includes(od.reason)) {
+    account = { tone: 'info', sub: hz.self_id ? `已识别（${hz.self_id}）` : '等待内核就绪' };
+  } else if (hz.self_id) account = { tone: 'info', sub: `已识别（${hz.self_id}）` };
+  else account = { tone: 'info', sub: '等待 QQ 登录' };
   return [
-    [hz.online ? 'ok' : 'wait', hz.listening ? 'ok' : 'fail', clients ? 'ok' : hz.listening ? 'wait' : 'unknown'],
-    [hz.online ? `已登录${hz.self_id ? `（${hz.self_id}）` : ''}` : '未登录',
-      `${hz.listening ? `端口 ${p} 已就绪` : `端口 ${p} 未就绪`} · v${hz.version || '?'}`,
-      clients ? `${clients} 个已接入` : hz.listening ? '等待接入' : '未知'],
+    { ...account, title: 'QQ 账号' },
+    { tone: hz.listening ? 'ok' : 'fail', title: '本机服务',
+      sub: hz.listening ? `端口 ${p} · v${hz.version || '?'}` : `端口 ${p} 未就绪` },
+    { tone: clients ? 'ok' : hz.listening ? 'wait' : 'info', title: 'Satori 客户端',
+      sub: clients ? `${clients} 个已接入` : hz.listening ? '等待接入' : '未知' },
   ];
 }
 
@@ -150,43 +223,119 @@ function guardText() {
   return `保活中${g.running ? '' : '，但看守进程未运行'}${g.qq_frozen ? '；QQ 当前被系统冻结' : ''}`;
 }
 
-function diagnostics() {
+const REASON_LABEL = {
+  ready: '正常（ready）',
+  'ready-nt': '正常（ready-nt 交叉核对）',
+  'session-missing': '内核会话未取得（session-missing）',
+  'msg-service-missing': '消息服务未返回（msg-service-missing）',
+  'listener-missing': '消息监听未挂上（listener-missing）',
+  'login-screen': 'QQ 停在登录页（login-screen）',
+  'account-unknown': '账号尚未识别（account-unknown）',
+  'runtime-logout': 'QQ 已退出登录（runtime-logout）',
+  initial: '等待首次检测（initial）',
+};
+
+function sessionValue(hz) {
+  const s = String(hz?.session || '');
+  if (!s) return '—';
+  if (s.startsWith('ready/')) return `已就绪（${s.slice(6)}）`;
+  if (s.startsWith('session-no-listener')) {
+    const rest = s.slice('session-no-listener'.length).replace(/^[/ ]/, '');
+    return `会话已取得，监听未挂上${rest ? `（${rest}）` : ''}`;
+  }
+  if (s.startsWith('no-session')) return `未取得 ${s.replace(/^no-session\s*/, '')}`;
+  return s;
+}
+
+function noticeInfo(hz) {
+  const ns = String(hz?.notice || '');
+  if (!ns) return { value: '—', tone: 'neutral', issue: '' };
+  if (ns.includes('posted=yes')) return { value: '已显示', tone: 'ok', issue: '' };
+  if (ns.includes('posted=unknown')) return { value: '已请求显示（系统不回报校验）', tone: 'ok', issue: '' };
+  if (ns.startsWith('disabled/') || ns.startsWith('no-nm')) return { value: 'QQ 通知权限关闭', tone: 'warn', issue: 'permission' };
+  if (ns.includes('/chan=BLOCKED')) return { value: '知弦通知渠道被关闭', tone: 'warn', issue: 'channel' };
+  if (ns.includes('/chan=MISSING')) return { value: '知弦通知渠道不可用', tone: 'warn', issue: 'channel' };
+  if (ns === 'off') return { value: '模块已关闭', tone: 'neutral', issue: '' };
+  if (ns === 'pending-context') return { value: '等待 QQ Application', tone: 'warn', issue: 'pending' };
+  return { value: '未显示', tone: 'warn', issue: 'unknown' };
+}
+
+function noticeAlertText(issue) {
+  if (issue === 'permission') return 'QQ 的通知权限被关闭，知弦的常驻状态通知无法显示。允许 QQ 发送通知后，通知会自动补发。';
+  if (issue === 'channel') return '知弦的通知渠道被关闭或不可用。打开系统通知设置，启用「知弦服务状态」渠道即可恢复。';
+  if (issue === 'pending') return '服务已经启动，正在等待 QQ 的 Application 上下文；常驻通知稍后会自动出现。';
+  return '常驻状态通知当前未显示。检查 QQ 的通知权限与「知弦服务状态」渠道后，通知会自动补发。';
+}
+
+function diagnosticRows() {
   const hz = S.health;
   const dd = S.d;
   let module = !dd ? '未知' : !dd.module ? '未安装' : dd.version || '已安装';
   if (dd?.updateVersion) module += `（${dd.updateVersion} 待重启手机）`;
-  let running = '未连接', compat = '—', notice = '—', wake = '—', failures = '—', sessionErrors = '—';
+  let running = '未连接', compat = '—', notice, wake = '—', failures = '—', sessionErrors = '—';
+  let compatTone = 'neutral', noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
+  let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral';
   if (hz) {
     running = hz.version || '未知';
     if (dd?.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
     const c = hz.compat;
     compat = !c ? '待检查' : `${c.passed} / ${c.total}${c.passed >= c.total ? '，全部可用' : `，缺 ${c.total - c.passed} 项`}`;
-    const ns = String(hz.notice || '');
-    notice = ns.includes('posted=yes') ? '已显示' : ns.startsWith('disabled/') ? 'QQ 通知权限关闭'
-      : ns.includes('/chan=BLOCKED') ? '知弦通知渠道关闭' : ns.includes('/chan=MISSING') ? '知弦通知渠道不可用'
-      : ns === 'off' ? '模块已关闭' : '未显示';
+    compatTone = !c ? 'neutral' : c.passed >= c.total ? 'ok' : 'warn';
+    const ni = noticeInfo(hz);
+    notice = ni.value; noticeTone = ni.tone;
     const wk = String(hz.wakelock || '');
-    wake = wk === 'off' ? '模块已关闭' : wk.includes('cpu=held') && wk.includes('wifi=held') ? '自动持有（CPU · Wi-Fi）'
+    wake = wk === 'off' ? '模块已关闭' : wk === 'pending-context' ? '等待 QQ Application'
+      : wk.includes('cpu=held') && wk.includes('wifi=held') ? '自动持有（CPU · Wi-Fi）'
       : wk.includes('cpu=held') ? '自动持有（仅 CPU）' : wk.includes('wifi=held') ? '自动持有（仅 Wi-Fi）' : '未持有';
-    failures = `${hz.sso?.failures || 0} 次`;
-    sessionErrors = `${hz.sso?.session_errors || 0} 次`;
+    wakeTone = wk === 'off' ? 'neutral' : (wk.includes('held') ? 'ok' : 'warn');
+    const fails = Number(hz.sso?.failures || 0);
+    const serrs = Number(hz.sso?.session_errors || 0);
+    failures = `${fails} 次`; sessionErrors = `${serrs} 次`;
+    failTone = fails > 0 ? 'warn' : 'ok';
+    serrTone = serrs > 0 ? 'warn' : 'ok';
+    const od = detail();
+    const reason = od.reason || '';
+    online = hz.online ? (REASON_LABEL[reason] || '正常') : (REASON_LABEL[reason] || '未登录');
+    if (od.reason === 'listener-missing' && od.listener_error) online += ` · ${String(od.listener_error).slice(0, 80)}`;
+    onlineTone = hz.online ? 'ok' : ['account-unknown', 'login-screen', 'runtime-logout'].includes(reason) ? 'warn' : 'error';
+    session = sessionValue(hz);
+    sessionTone = session.startsWith('已就绪') ? 'ok' : session.startsWith('会话已取得') ? 'warn' : session === '—' ? 'neutral' : 'error';
   }
   const g = S.guard;
-  const keeper = !g ? '不可用' : `${g.mode === 'ARMED' ? '保活中' : '已暂停'} · 1 小时内重启 ${g.restarts_1h || 0} 次`;
+  const keeper = !g ? '不可用' : `${g.mode === 'ARMED' ? '保活中' : '已暂停'} · 1 小时内重启 ${g.restarts_1h || 0} 次${g.mode === 'ARMED' && !g.running ? ' · 看守未运行' : ''}`;
+  const guardTone = !g ? 'neutral' : g.mode === 'ARMED' ? (g.running ? 'ok' : 'warn') : 'neutral';
   const source = !hz ? '—' : { module: `管理页（第 ${hz.config_revision} 版）`, default: '默认值', 'module-invalid': 'config.json 无效' }[hz.config_status]
     || String(hz.config_status || '—').replace(/^file:/, '文件 ');
   const version = dd?.qqVersion || hz?.qq_version;
   const build = dd?.qqCode || hz?.qq_version_code;
   const client = version ? `${version}${build ? `（${build}）` : ''}` : (dd?.installed ? '已安装' : '未安装');
-  return [!dd ? '未知' : dd.enabled ? '开启' : '已关闭', module, running, client,
-    compat, source, notice, wake, failures, sessionErrors, keeper];
+  const versionTone = qqMismatch() ? 'warn' : version ? 'ok' : 'neutral';
+  const moduleTone = !dd ? 'neutral' : dd.module ? (dd.updateVersion ? 'warn' : 'ok') : 'error';
+  const runningTone = !hz ? 'error' : (dd?.version && dd.version !== hz.version) ? 'warn' : 'ok';
+  const sourceTone = !hz ? 'neutral' : hz.config_status === 'module-invalid' ? 'error' : pending() ? 'warn' : 'neutral';
+  const switchTone = !dd ? 'neutral' : dd.enabled ? 'ok' : 'neutral';
+  const rows = [
+    { label: '模块开关', value: !dd ? '未知' : dd.enabled ? '开启' : '已关闭', tone: switchTone },
+    { label: '已安装的模块', value: module, tone: moduleTone },
+    { label: '运行中的模块', value: running, tone: runningTone },
+    { label: 'QQ 版本', value: client, tone: versionTone },
+    { label: '在线判定', value: online, tone: onlineTone },
+    { label: '内核会话', value: session, tone: sessionTone },
+    { label: '内核接口', value: compat, tone: compatTone },
+    { label: '设置来源', value: source, tone: sourceTone },
+    { label: '状态通知', value: notice, tone: noticeTone },
+    { label: '唤醒锁', value: wake, tone: wakeTone },
+    { label: '请求失败', value: failures, tone: failTone },
+    { label: '会话错误', value: sessionErrors, tone: serrTone },
+    { label: '常驻守护', value: keeper, tone: guardTone },
+  ];
+  return rows;
 }
 
-const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '内核接口', '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'];
-
 function report() {
-  const lines = ['知弦 · 诊断报告', `检查时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `结论：${heroLine().title}`];
-  diagnostics().forEach((v, i) => lines.push(`${DIAG[i]}：${v}`));
+  const info = heroLine();
+  const lines = ['知弦 · 诊断报告', `检查时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `结论：${info.title}`];
+  diagnosticRows().forEach((row) => lines.push(`${row.label}：${row.value}`));
   lines.push('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。');
   return lines.join('\n');
 }
@@ -194,14 +343,33 @@ function report() {
 // ---------------------------------------------------------------- 页面
 
 const refreshBtn = iconButton('refresh', '刷新状态', () => refresh());
-const heroCard = makeHero('本机服务');
-const clientsValue = h('b', { text: '—' });
-const uptimeValue = h('b', { text: '—' });
-const chain = ['QQ 账号', '本机服务', 'Satori 客户端'].map((t) => item({ icon: 'info', title: t, sub: '检查中' }));
-const endpoint = item({ title: `http://127.0.0.1:${DEFAULT_PORT}`, sub: 'Satori 地址 · 只供本机客户端使用',
+const pillText = h('span', { class: 'txt', text: '检查中' });
+const statusPill = h('span', { class: 'status-pill neutral', 'aria-live': 'polite' }, h('span', { class: 'dot' }), pillText);
+
+function jumpTo(id) {
+  const target = document.getElementById(id);
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
+const heroCard = makeHero('本机服务', {
+  stats: [{ label: '客户端' }, { label: '连续在线' }, { label: '监听端口' }, { label: '当前账号' }],
+});
+const chain = stepper(['QQ 账号', '本机服务', 'Satori 客户端']);
+
+const endpoint = item({ icon: 'open', title: `http://127.0.0.1:${DEFAULT_PORT}`, sub: 'Satori 地址 · 只供本机客户端使用',
   trailing: iconButton('copy', '复制连接地址', () => copy(`http://127.0.0.1:${port()}`, '连接地址')) });
 const tokenRow = item({ icon: 'key', title: '令牌', sub: '读取中',
   trailing: iconButton('copy', '复制令牌', () => (cfg().token ? copy(cfg().token, '令牌') : snack('没有设置令牌'))) });
+const copyYamlBtn = button('复制 Koishi 接入配置', 'tonal', copyYaml, 'copy');
+
+const noticeTitle = h('b', { text: '常驻通知未显示' });
+const noticeBody = h('p');
+const noticeAlert = h('section', { class: 'alert-card', hidden: true, 'aria-live': 'polite' },
+  h('span', { class: 'alert-glyph' }, icon('warning')),
+  h('div', { class: 'alert-text' }, noticeTitle, noticeBody),
+  button('通知设置', 'tonal', openNotifySettings, 'settings'));
 
 const portField = h('input', { inputmode: 'numeric', autocomplete: 'off', placeholder: String(DEFAULT_PORT) });
 const tokenField = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', class: 'mono', placeholder: '留空则不校验' });
@@ -219,13 +387,15 @@ const toggles = SWITCHES.map(([key, title, sub]) => {
   return row;
 });
 const saveBtn = button('保存', 'filled', save, 'check');
-const appliedText = h('p', { class: 'note' });
+const appliedText = h('p', { class: 'applied neutral', role: 'status' });
 
 const moduleSwitch = switchItem({ icon: 'power', title: '模块开关', onChange: setEnabled });
 const guardSwitch = switchItem({ icon: 'shield', title: '保持 QQ 在线', onChange: setGuard });
 const openRow = item({ icon: 'open', title: '打开 QQ', sub: '服务随 QQ 主进程运行', onClick: openQQ });
 const relaunchRow = item({ icon: 'restart', title: '重新启动 QQ', sub: '应用新设置；客户端会短暂断开', onClick: relaunch });
 const killRow = item({ icon: 'power', title: '停止保活并关闭 QQ', sub: '之后不会自动拉起，直到重新开启守护', onClick: stopQQ, danger: true });
+const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '内核接口',
+  '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'].map((label) => ({ label }));
 const diag = dataList(DIAG);
 const up = updates('知弦', () => refresh());
 
@@ -233,29 +403,39 @@ const up = updates('知弦', () => refresh());
 let formBase = null;
 const formValue = () => JSON.stringify([portField.value, tokenField.value, toggles.map((t) => t.input.checked)]);
 
+const bannerStack = h('div', { class: 'banner-stack', hidden: true }, up.cards);
+
 document.body.append(
-  topBar('知弦', 'QQ', refreshBtn),
+  topBar('知弦', 'QQ · Satori v1', statusPill, [
+    barButton('settings', '连接设置', () => jumpTo('connection')),
+    barButton('update', '检查更新', () => jumpTo('updates')),
+    refreshBtn,
+  ]),
   h('main', {},
-    up.cards,
+    bannerStack,
     heroCard.el,
-    h('div', { class: 'metrics' },
-      h('div', { class: 'metric' }, h('span', { text: '客户端' }), clientsValue),
-      h('div', { class: 'metric' }, h('span', { text: '连续在线' }), uptimeValue)),
-    section('连接链路'), group(...chain),
-    section('连接'), group(endpoint, tokenRow),
-    section('连接设置', 'connection'),
-    h('div', { class: 'form' },
-      h('label', { class: 'field' }, portField, h('span', { text: '本机端口' })), portHint,
-      h('label', { class: 'field' }, tokenField, h('span', { text: '连接令牌' }), eye), tokenHint),
-    section('运行偏好'), group(...toggles),
-    note('常驻通知与唤醒锁由服务自动管理：模块开启时自动发布状态通知、自动持有 CPU 与 Wi-Fi 锁；关闭模块时一起撤销，不需要在通知里点按。'),
-    h('div', { class: 'row' }, saveBtn, button('重新启动 QQ', 'tonal', relaunch, 'restart')),
-    appliedText,
-    section('模块'), group(moduleSwitch),
-    section('常驻守护'), group(guardSwitch, openRow, relaunchRow, killRow),
-    note('看守 qqguard 在 root 侧运行：QQ 被冻结时解冻、异常退出时按预算拉起。KernelSU 模块列表里知弦的「操作」按钮同样切换它。'),
-    section('更新', 'updates'), up.list,
-    note('优先使用阿里云，失败时切换到 GitHub。安装前核对 SHA-256，重启手机后生效。'),
+    noticeAlert,
+    h('div', { class: 'columns' },
+      h('div', { class: 'col' },
+        section('连接链路'), chain.el,
+        section('连接'), group(endpoint, tokenRow), h('div', { class: 'row compact' }, copyYamlBtn),
+        section('连接设置', 'connection'),
+        h('div', { class: 'form card-surface' },
+          h('div', { class: 'field-row' },
+            h('div', { class: 'field-wrap' },
+              h('label', { class: 'field' }, portField, h('span', { text: '本机端口' })), portHint),
+            h('div', { class: 'field-wrap' },
+              h('label', { class: 'field' }, tokenField, h('span', { text: '连接令牌' }), eye), tokenHint)),
+          appliedText,
+          h('div', { class: 'row' }, saveBtn, button('重新启动 QQ', 'tonal', relaunch, 'restart'))),
+        section('运行偏好'), group(...toggles),
+        note('常驻通知与唤醒锁由服务自动管理：模块开启时自动发布状态通知、自动持有 CPU 与 Wi-Fi 锁；关闭模块时一起撤销，不需要在通知里点按。')),
+      h('div', { class: 'col' },
+        section('模块'), group(moduleSwitch),
+        section('常驻守护'), group(guardSwitch, openRow, relaunchRow, killRow),
+        note('看守 qqguard 在 root 侧运行：QQ 被冻结时解冻、异常退出时按预算拉起。KernelSU 模块列表里知弦的「操作」按钮同样切换它。'),
+        section('更新', 'updates'), up.list,
+        note('优先使用阿里云，失败时切换到 GitHub。安装前核对 SHA-256，重启手机后生效。'))),
     section('诊断'), diag.el,
     h('div', { class: 'row' }, button('复制报告', 'tonal', () => copy(report(), '诊断报告'), 'copy')),
     note('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。'),
@@ -282,7 +462,7 @@ function validate() {
 async function save() {
   if (!validate()) return;
   saveBtn.disabled = true;
-  // 只改管理页负责的键，高级选项（host、限速、转发模式…）原样保留。
+  // 只改管理页负责的键；高级选项（host、限速、转发模式…）原样保留。
   const next = { ...(S.config || {}), port: +portField.value.trim(), token: tokenField.value, revision: revision() + 1 };
   for (const t of toggles) next[t.key] = t.input.checked;
   delete next.enabled; // 主开关只认 QQ 数据目录里的开关文件
@@ -301,26 +481,46 @@ async function save() {
   refresh();
 }
 
-function appliedLine() {
-  if (!S.d) return '';
-  if (!S.d.module) return '安装模块并重启手机后才能保存设置。';
-  if (S.configBad) return '设置文件无效：保存一次即可用上面的设置重写它。';
-  if (!S.health) return '设置在 QQ 启动时读取；保存后重新启动 QQ 生效。';
-  if (pending()) return '已保存，重新启动 QQ 后生效：QQ 仍在使用旧设置，客户端会短暂断开。';
-  return S.config ? '设置已生效：QQ 正在使用最近一次保存的设置。' : '正在使用默认设置；保存一次后由这里管理。';
+function appliedInfo() {
+  if (!S.d) return { text: '', tone: 'neutral' };
+  if (!S.d.module) return { text: '安装模块并重启手机后才能保存设置。', tone: 'warn' };
+  if (S.configBad) return { text: '设置文件无效：保存一次即可用上面的设置重写它。', tone: 'error' };
+  if (!S.health) return { text: '设置在 QQ 启动时读取；保存后重新启动 QQ 生效。', tone: 'neutral' };
+  if (pending()) return { text: '已保存，重新启动 QQ 后生效：QQ 仍在使用旧设置，客户端会短暂断开。', tone: 'warn' };
+  return S.config
+    ? { text: '设置已生效：QQ 正在使用最近一次保存的设置。', tone: 'ok' }
+    : { text: '正在使用默认设置；保存一次后由这里管理。', tone: 'neutral' };
+}
+
+function setPill(tone, text) {
+  statusPill.className = `status-pill ${tone}`;
+  setText(pillText, text);
 }
 
 function render() {
-  heroCard.set(heroLine());
+  const info = heroLine();
+  heroCard.set(info);
   const hz = S.health;
-  const ready = state() === 'ready';
-  setText(clientsValue, hz ? String(hz.connections || 0) : '—');
-  setText(uptimeValue, ready && hz.online_since_epoch_ms > 0 ? duration(Date.now() - hz.online_since_epoch_ms) : '—');
-  const [st, values] = steps();
-  chain.forEach((row, i) => row.lead(...STEP[st[i]]).sub(values[i]));
+  const st = state();
+  const ready = st === 'ready';
+  setPill(info.tone, info.title);
+  heroCard.setStat(0, hz ? String(hz.connections || 0) : '—');
+  heroCard.setStat(1, ready && hz.online_since_epoch_ms > 0 ? duration(Date.now() - hz.online_since_epoch_ms) : '—');
+  heroCard.setStat(2, hz ? String(S.healthPort || port()) : String(port()));
+  heroCard.setStat(3, hz?.online && hz?.self_id ? String(hz.self_id) : '—');
+  chain.set(chainItems());
 
   endpoint.title(`http://127.0.0.1:${port()}`);
   tokenRow.sub(cfg().token ? '已设置，客户端须填写相同令牌' : '未设置，客户端无需令牌');
+
+  const dd = S.d;
+  const off = !dd || !dd.module;
+  const ni = noticeInfo(hz);
+  const showNotice = !!hz && !!dd?.enabled && !dd.disabled && !dd.removing && !!ni.issue;
+  noticeAlert.hidden = !showNotice;
+  if (showNotice) setText(noticeBody, noticeAlertText(ni.issue));
+
+  bannerStack.hidden = up.cards.every((card) => card.hidden);
 
   const focused = [portField, tokenField].includes(document.activeElement);
   if ((formBase === null || formValue() === formBase) && !focused && S.d) {
@@ -332,10 +532,10 @@ function render() {
     formBase = formValue();
   }
   validate();
-  setText(appliedText, appliedLine());
+  const applied = appliedInfo();
+  setText(appliedText, applied.text);
+  appliedText.className = `applied ${applied.tone}`;
 
-  const dd = S.d;
-  const off = !dd || !dd.module;
   moduleSwitch.checked(dd?.enabled ?? true).disabled(off)
     .sub(!dd ? '读取中' : dd.enabled ? '开启：服务、通知与保活都在运行' : '已关闭：端口、通知与保活都已停下');
   const g = S.guard;
@@ -343,7 +543,8 @@ function render() {
   openRow.disabled(!dd?.installed);
   relaunchRow.disabled(!dd?.installed || !dd.enabled || S.relaunching);
   killRow.disabled(!g || !dd?.installed);
-  diag.set(diagnostics());
+  const rows = diagnosticRows();
+  diag.set(rows.map((row) => row.value), rows.map((row) => row.tone));
 }
 
 async function probe() {

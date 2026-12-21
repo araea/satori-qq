@@ -2,33 +2,46 @@
 <html lang="zh-CN" data-module="satori_qq">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
   <title>知弦</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Crect x='18' y='18' width='72' height='72' rx='22' fill='%236750A4'/%3E%3Cpath fill='none' stroke='white' stroke-width='12.39' stroke-linecap='round' stroke-linejoin='round' d='M73.57 37.96C70.01 34.22 63.7 32.47 57.67 33.56C51.65 34.64 47.14 38.33 46.33 42.86C45.52 47.38 48.56 51.8 54 54C59.44 56.2 62.48 60.62 61.67 65.14C60.86 69.67 56.35 73.36 50.33 74.44C44.3 75.53 37.99 73.78 34.43 70.04'/%3E%3C/svg%3E">
   <!-- 管理器提供的窗口安全区（--window-inset-top / --window-inset-bottom）。 -->
   <link rel="stylesheet" href="/internal/insets.css">
   <style>
-    /* 配色：M3 基线紫（#6750A4），与原知弦应用的 tokens.xml 相同。 */
+    /* Material 3 Expressive 令牌：知弦品牌紫（#6750A4）为种子色的浅 / 深双色角色。 */
     :root {
       --primary: #6750A4; --on-primary: #FFFFFF; --primary-container: #EADDFF; --on-primary-container: #21005D;
-      --secondary-container: #E8DEF8; --on-secondary-container: #1D192B;
+      --secondary: #625B71; --on-secondary: #FFFFFF; --secondary-container: #E8DEF8; --on-secondary-container: #1D192B;
+      --tertiary: #7D5260; --on-tertiary: #FFFFFF; --tertiary-container: #FFD8E4; --on-tertiary-container: #31111D;
       --error: #B3261E; --on-error: #FFFFFF; --error-container: #F9DEDC; --on-error-container: #410E0B;
       --success: #1F6B3B; --success-container: #B8F0BF; --on-success-container: #00210E;
       --warning: #7A5900; --warning-container: #FFDF9E; --on-warning-container: #261A00;
-      --surface: #FEF7FF; --surface-container: #F3EDF7; --surface-container-high: #ECE6F0; --surface-container-highest: #E6E0E9;
-      --on-surface: #1D1B20; --on-surface-variant: #49454F; --outline: #79747E; --outline-variant: #CAC4D0;
-      --inverse-surface: #322F35; --inverse-on-surface: #F5EFF7; --state: rgb(29 27 32 / .1);
+      --surface: #FEF7FF; --surface-dim: #DED8E1; --surface-bright: #FEF7FF;
+      --surface-container-low: #F7F2FA; --surface-container: #F3EDF7;
+      --surface-container-high: #ECE6F0; --surface-container-highest: #E6E0E9;
+      --on-surface: #1D1B20; --on-surface-variant: #49454F;
+      --outline: #79747E; --outline-variant: #CAC4D0;
+      --inverse-surface: #322F35; --inverse-on-surface: #F5EFF7;
+      --scrim: rgb(0 0 0 / .32); --state: rgb(29 27 32 / .08);
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --primary: #D0BCFF; --on-primary: #381E72; --primary-container: #4F378B; --on-primary-container: #EADDFF;
-        --secondary-container: #4A4458; --on-secondary-container: #E8DEF8;
+        --secondary: #CCC2DC; --on-secondary: #332D41; --secondary-container: #4A4458; --on-secondary-container: #E8DEF8;
+        --tertiary: #EFB8C8; --on-tertiary: #492532; --tertiary-container: #633B48; --on-tertiary-container: #FFD8E4;
         --error: #F2B8B5; --on-error: #601410; --error-container: #8C1D18; --on-error-container: #F9DEDC;
         --success: #9CD6A5; --success-container: #0B5227; --on-success-container: #B8F0BF;
         --warning: #E9C349; --warning-container: #5C4300; --on-warning-container: #FFDF9E;
-        --surface: #141218; --surface-container: #211F26; --surface-container-high: #2B2930; --surface-container-highest: #36343B;
-        --on-surface: #E6E0E9; --on-surface-variant: #CAC4D0; --outline: #938F99; --outline-variant: #49454F;
-        --inverse-surface: #E6E0E9; --inverse-on-surface: #322F35; --state: rgb(230 224 233 / .1);
+        --surface: #141218; --surface-dim: #141218; --surface-bright: #3B383E;
+        --surface-container-low: #1D1B20; --surface-container: #211F26;
+        --surface-container-high: #2B2930; --surface-container-highest: #36343B;
+        --on-surface: #E6E0E9; --on-surface-variant: #CAC4D0;
+        --outline: #938F99; --outline-variant: #49454F;
+        --inverse-surface: #E6E0E9; --inverse-on-surface: #322F35;
+        --scrim: rgb(0 0 0 / .5); --state: rgb(230 224 233 / .10);
       }
     }
   </style>

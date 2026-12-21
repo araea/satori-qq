@@ -1,7 +1,6 @@
 package com.satori.qq.qq;
 
-import android.app.ActivityManager;
-import android.content.ComponentName;
+import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.os.Build;
@@ -15,6 +14,7 @@ import java.io.FileWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
@@ -35,6 +35,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import org.json.JSONObject;
 
 /** Bridge into the Android QQ NT kernel: capture session, send, register listeners and identity. */
 public final class QQClient {
@@ -81,13 +82,67 @@ public final class QQClient {
         void onMemberRoleChange(long groupCode, long uin, String role);
     }
 
+    /** 最近一次在线判定的分项现场：管理页据此说清卡在哪一步，而不是一律叫「等待登录」。 */
+    public static final class Presence {
+        public final boolean online;
+        public final String reason;
+        public final boolean session;
+        public final boolean msgService;
+        public final boolean listener;
+        public final boolean loginVisible;
+        public final boolean account;
+        public final String runtimeLogin;
+        public final String topActivity;
+        public final String listenerError;
+
+        Presence(boolean online, String reason, boolean session, boolean msgService, boolean listener,
+                 boolean loginVisible, boolean account, String runtimeLogin, String topActivity,
+                 String listenerError) {
+            this.online = online;
+            this.reason = reason;
+            this.session = session;
+            this.msgService = msgService;
+            this.listener = listener;
+            this.loginVisible = loginVisible;
+            this.account = account;
+            this.runtimeLogin = runtimeLogin == null ? "unknown" : runtimeLogin;
+            this.topActivity = topActivity == null ? "" : topActivity;
+            this.listenerError = listenerError == null ? "" : listenerError;
+        }
+
+        public JSONObject json() {
+            try {
+                return new JSONObject()
+                        .put("online", online)
+                        .put("reason", reason)
+                        .put("session", session)
+                        .put("msg_service", msgService)
+                        .put("listener", listener)
+                        .put("login_visible", loginVisible)
+                        .put("account", account)
+                        .put("runtime_login", runtimeLogin)
+                        .put("top_activity", topActivity)
+                        .put("listener_error", listenerError);
+            } catch (Throwable t) {
+                return new JSONObject();
+            }
+        }
+    }
+
+    private static final Presence INITIAL_PRESENCE = new Presence(
+            false, "initial", false, false, false, false, false, "unknown", "", "");
+
     public final Ref ref;
     private final PacketSvc packetSvc;
     private final ExtraSvc extraSvc;
+    private final Application hostApp;
     private volatile Object session;        // IQQNTWrapperSession
+    private volatile Object kernelService;
     private volatile boolean listenerRegistered;
     private volatile Object listenerSession;
     private volatile Listener listener;
+    private volatile String listenerError = "";
+    private volatile int listenerAttempts;
     private volatile String selfUin = "";
     private volatile String selfNick = "";
     /** 账号探测的短缓存：selfUin()/selfNick() 是每条消息、每个事件都要走的热路径，而
@@ -172,9 +227,10 @@ public final class QQClient {
     }
     private volatile long onlineCheckedAtMs;
     private volatile boolean onlineCached;
+    private volatile Presence presence = INITIAL_PRESENCE;
     private volatile long runtimeAtMs;
     private volatile Object runtimeCached;
-    private volatile long runtimeCachedAtMs;
+    private volatile Object runtimeAlt;
     private static final long RUNTIME_TTL_MS = 1_000L;
     private volatile String qqVersionCached = "";
     private volatile long qqBuild;
@@ -790,10 +846,58 @@ public final class QQClient {
     }
 
     public QQClient(ClassLoader cl, boolean mainProcess) {
+        this(cl, mainProcess, null);
+    }
+
+    public QQClient(ClassLoader cl, boolean mainProcess, Application hostApp) {
         this.ref = new Ref(cl);
         this.mainProcess = mainProcess;
+        this.hostApp = hostApp;
         this.packetSvc = new PacketSvc(this);
         this.extraSvc = new ExtraSvc(this);
+        if (hostApp != null) ActivityState.install(hostApp);
+    }
+
+    /** 宿主 Application（native 引导时直接交到 Java 手上）；取不到时再退回 MobileQQ 静态入口。 */
+    public Context appContext() {
+        if (hostApp != null) return hostApp;
+        Object app = mobileQQ();
+        return app instanceof Context context ? context : null;
+    }
+
+    private Object mobileQQ() {
+        try {
+            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
+            if (app != null) return app;
+        } catch (Throwable ignore) {}
+        try {
+            Object app = ref.getStatic(MOBILEQQ, "sMobileQQ");
+            if (app != null) return app;
+        } catch (Throwable ignore) {}
+        return null;
+    }
+
+    private Object appObject() {
+        if (hostApp != null) return hostApp;
+        return mobileQQ();
+    }
+
+    private Object[] collectRuntimes() {
+        long now = System.currentTimeMillis();
+        if (now - runtimeAtMs < RUNTIME_TTL_MS && (runtimeCached != null || runtimeAlt != null)) {
+            return new Object[]{runtimeCached, runtimeAlt};
+        }
+        Object app = appObject();
+        Object peek = null;
+        Object field = null;
+        if (app != null) {
+            try { peek = ref.call(app, "peekAppRuntime"); } catch (Throwable ignore) {}
+            try { field = ref.getOrNull(app, "mAppRuntime"); } catch (Throwable ignore) {}
+        }
+        runtimeCached = peek;
+        runtimeAlt = field != peek ? field : null;
+        runtimeAtMs = now;
+        return new Object[]{runtimeCached, runtimeAlt};
     }
 
     public void setListener(Listener l) { this.listener = l; }
@@ -848,70 +952,120 @@ public final class QQClient {
     /**
      * 反射问一次内核会话。
      *
-     * <p>不写死某一条反射路径：QQ 9.3.65 上 {@code AppRuntime.getRuntimeService(Class, String)}
-     * 已经不存在了（2026-09-19 实测 NoSuchMethodError）。所以按「先从 runtime 要 session，再要
-     * kernel service，再从 service 要 session」三段走，每段都先试名字，名字对不上就扫类上无参、
-     * 返回类型名匹配的方法。任何一步失败都把现场记进 {@link #sessionProbe}。
+     * <p>不写死某一条反射路径：先从 runtime / 它的运行时服务表 / QRoute 找到 {@code IKernelService}，
+     * 再要 wrapper session；名字对不上就扫无参方法、返回类型匹配的方法，以及持有会话的字段
+     * （例如 {@code KernelServiceImpl.wrapperSession}）。任何一步失败都把现场记进
+     * {@link #sessionProbe}（healthz 的 session 段直接看得到，不用翻 logcat）。
      */
     private Object peekSession() {
         StringBuilder log = new StringBuilder();
+        Object[] runtimes = collectRuntimes();
+        boolean sawRuntime = false;
+        for (Object runtime : runtimes) {
+            if (runtime == null) continue;
+            sawRuntime = true;
+            // 1) runtime 自己可能就是 session 的持有者
+            Object direct = scanNoArgReturning(runtime, "IQQNTWrapperSession");
+            if (direct != null) { sessionProbe = "ok/runtime." + scanHit; return direct; }
+            Object directField = scanFieldsReturning(runtime, "IQQNTWrapperSession");
+            if (directField != null) { sessionProbe = "ok/runtime.field." + scanHit; return directField; }
 
-        Object runtime = appRuntime();
-        if (runtime == null) {
-            log.append("runtime=null;");
-            Object mobileqq;
+            // 2) 要 kernel service：先按名字，再扫无参方法、运行时服务表、QRoute
+            Object kernel = null;
             try {
-                mobileqq = ref.callS(MOBILEQQ, "getMobileQQ");
+                kernel = ref.call(runtime, "getRuntimeService", ref.cls(KERNEL_SERVICE), "");
             } catch (Throwable t) {
-                sessionProbe = "getMobileQQ: " + t;
-                return null;
+                log.append("getRuntimeService2:").append(t.getClass().getSimpleName()).append(';');
             }
-            if (mobileqq == null) { sessionProbe = "getMobileQQ=null"; return null; }
-            try { runtime = ref.call(mobileqq, "peekAppRuntime"); }
-            catch (Throwable t) { log.append("peekAppRuntime:").append(t).append(';'); }
-            if (runtime == null) {
-                try { runtime = ref.get(mobileqq, "mAppRuntime"); }
-                catch (Throwable t) { log.append("mAppRuntime:").append(t).append(';'); }
+            if (kernel == null) {
+                try { kernel = ref.call(runtime, "getRuntimeService", ref.cls(KERNEL_SERVICE)); }
+                catch (Throwable t) { log.append("getRuntimeService1:").append(t.getClass().getSimpleName()).append(';'); }
             }
-            if (runtime == null) {
-                sessionProbe = log + " on " + mobileqq.getClass().getName();
-                return null;
+            if (kernel == null) kernel = scanNoArgReturning(runtime, "IKernelService");
+            if (kernel == null) kernel = runtimeServiceLookup(runtime);
+            if (kernel == null) {
+                try { kernel = qrouteApi(KERNEL_SERVICE); } catch (Throwable ignore) {}
+            }
+            if (kernel == null) {
+                log.append("no-kernel-service(").append(runtime.getClass().getName()).append(')')
+                        .append(" candidates=").append(describeMethods(runtime.getClass(), "runtimeservice"))
+                        .append(';');
+                continue;
+            }
+            kernelService = kernel;
+
+            // 3) 从 service 要 session：方法、扫描、字段三条路都试
+            try {
+                Object found = ref.call(kernel, "getWrapperSession");
+                if (found != null) { sessionProbe = "ok/getWrapperSession"; return found; }
+            } catch (Throwable t) {
+                log.append("getWrapperSession:").append(t.getClass().getSimpleName()).append(';');
+            }
+            Object scanned = scanNoArgReturning(kernel, "IQQNTWrapperSession");
+            if (scanned != null) { sessionProbe = "ok/service." + scanHit; return scanned; }
+            Object field = scanFieldsReturning(kernel, "IQQNTWrapperSession");
+            if (field != null) { sessionProbe = "ok/service.field." + scanHit; return field; }
+            log.append("no-session on ").append(kernel.getClass().getName())
+                    .append(" candidates=").append(describeMethods(kernel.getClass(), "session")).append(';');
+        }
+        if (!sawRuntime) {
+            Object app = appObject();
+            sessionProbe = app == null ? "no-app(no-runtime)" : "no-runtime(" + app.getClass().getName() + ") " + log;
+        } else {
+            sessionProbe = "probe-failed " + log;
+        }
+        return null;
+    }
+
+    /** 从 AppRuntime 的运行时服务表里找 IKernelService（不依赖 getRuntimeService 的反射签名）。 */
+    private Object runtimeServiceLookup(Object runtime) {
+        for (String fieldName : new String[]{"runtimeServices", "mRuntimeServices"}) {
+            try {
+                Object map = ref.getOrNull(runtime, fieldName);
+                if (!(map instanceof Map<?, ?> services)) continue;
+                for (Object value : services.values()) {
+                    if (value == null) continue;
+                    if (typeMatches(value.getClass(), KERNEL_SERVICE)
+                            || typeMatches(value.getClass(), "IKernelService")) return value;
+                    if (hasNoArgReturning(value.getClass(), "IQQNTWrapperSession")) return value;
+                }
+            } catch (Throwable ignore) {}
+        }
+        return null;
+    }
+
+    private static boolean typeMatches(Class<?> type, String suffix) {
+        if (type == null) return false;
+        String name = type.getName();
+        if (name.equals(suffix) || name.endsWith("." + suffix) || name.endsWith("$" + suffix)
+                || name.endsWith(suffix)) return true;
+        for (Class<?> itf : type.getInterfaces()) if (typeMatches(itf, suffix)) return true;
+        return typeMatches(type.getSuperclass(), suffix);
+    }
+
+    private static boolean hasNoArgReturning(Class<?> type, String suffix) {
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 0 && m.getReturnType().getName().endsWith(suffix)) return true;
             }
         }
+        return false;
+    }
 
-        // 1) runtime 自己就可能是 session 的持有者
-        Object direct = scanNoArgReturning(runtime, "IQQNTWrapperSession");
-        if (direct != null) { sessionProbe = "ok/runtime." + scanHit; return direct; }
-
-        // 2) 要 kernel service：先按名字，再扫
-        Object kernel = null;
-        Throwable namedFailure = null;
-        try {
-            kernel = ref.call(runtime, "getRuntimeService", ref.cls(KERNEL_SERVICE), "");
-        } catch (Throwable t) {
-            namedFailure = t;
-            try { kernel = ref.call(runtime, "getRuntimeService", ref.cls(KERNEL_SERVICE)); }
-            catch (Throwable ignored) { }
+    /** 扫类层级上的字段，返回第一个类型名以 suffix 结尾且非空的字段值（例如 wrapperSession）。 */
+    private Object scanFieldsReturning(Object target, String suffix) {
+        scanHit = "";
+        for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                if (!f.getType().getName().endsWith(suffix)) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(target);
+                    if (v != null) { scanHit = f.getName(); return v; }
+                } catch (Throwable ignore) {}
+            }
         }
-        if (kernel == null) kernel = scanNoArgReturning(runtime, "IKernelService");
-        if (kernel == null) {
-            sessionProbe = log + "no-kernel-service(" + runtime.getClass().getName() + ")"
-                    + (namedFailure == null ? "" : " getRuntimeService:" + namedFailure)
-                    + " | candidates=" + describeMethods(runtime.getClass(), "runtimeservice");
-            return null;
-        }
-
-        // 3) 从 service 要 session
-        try {
-            Object s = ref.call(kernel, "getWrapperSession");
-            if (s != null) { sessionProbe = "ok/getWrapperSession"; return s; }
-        } catch (Throwable t) {
-            log.append("getWrapperSession:").append(t).append(';');
-        }
-        Object scanned = scanNoArgReturning(kernel, "IQQNTWrapperSession");
-        if (scanned != null) { sessionProbe = "ok/service." + scanHit; return scanned; }
-        sessionProbe = log + "no-session on " + kernel.getClass().getName()
-                + " | candidates=" + describeMethods(kernel.getClass(), "session");
         return null;
     }
 
@@ -979,7 +1133,11 @@ public final class QQClient {
             coreInfoCache.clear();
             groupVersion.incrementAndGet();
             onlineCheckedAtMs = 0;
+            presence = INITIAL_PRESENCE;
+            listenerError = "";
+            listenerAttempts = 0;
             runtimeCached = null;
+            runtimeAlt = null;
             runtimeAtMs = 0;
             invalidateIdentity();
         }
@@ -1031,46 +1189,57 @@ public final class QQClient {
         Object s = session;
         if (s == null) return "no-session [" + sessionProbe + "]";
         boolean listening = listenerRegistered && listenerSession == s;
-        return (listening ? "ready" : "session-no-listener") + "/" + s.getClass().getSimpleName()
+        String base = (listening ? "ready" : "session-no-listener") + "/" + s.getClass().getSimpleName()
                 + " [" + sessionProbe + "]";
+        if (!listening && !listenerError.isEmpty()) base += " err=" + listenerError;
+        return base;
     }
     public PacketSvc packets() { return packetSvc; }
     public ExtraSvc extra() { return extraSvc; }
     /**
      * Current QQ AppRuntime, or null while logged out / before account startup.
      *
-     * <p>先问 {@code peekAppRuntime()}，问不到才退回 {@code mAppRuntime} 字段。实测（2026-09-16）
-     * 这个字段在重登/切号期间会指着上一个对象：拿它调 {@code logout()} 会静默空转，因为
-     * {@code logout()} 先看自己那份 {@code isLogin}，指错了就什么都不做。
+     * <p>先问宿主 Application 的 {@code peekAppRuntime()}，问不到才退回 {@code mAppRuntime} 字段。
+     * 宿主 Application 由 native 引导时直接传入，不再依赖 {@code MobileQQ.getMobileQQ} 的反射结果；
+     * 登录判定会同时看两个候选对象，避免重登/切号期间字段指着旧对象导致误判。
      */
     public Object appRuntime() {
-        long now = System.currentTimeMillis();
-        Object cached = runtimeCached;
-        if (cached != null && now - runtimeAtMs < RUNTIME_TTL_MS) return cached;
-        try {
-            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
-            if (app == null) return null;
-            Object runtime = null;
-            try {
-                runtime = ref.call(app, "peekAppRuntime");
-            } catch (Throwable ignore) {}
-            if (runtime == null) runtime = ref.get(app, "mAppRuntime");
-            if (runtime != null) {
-                runtimeCached = runtime;
-                runtimeAtMs = now;
-            }
-            return runtime;
-        } catch (Throwable t) {
-            return null;
+        for (Object rt : collectRuntimes()) {
+            if (rt != null) return rt;
         }
+        return null;
     }
 
     /** {@code AppRuntime.isLogin()}；取不到运行时或调不通时回 null，调用方按「别据此下结论」处理。 */
     public Boolean appRuntimeIsLogin() {
-        Object rt = appRuntime();
-        if (rt == null) return null;
+        Boolean result = null;
+        for (Object rt : collectRuntimes()) {
+            if (rt == null) continue;
+            try {
+                Object v = ref.call(rt, "isLogin");
+                if (v instanceof Boolean flag) {
+                    if (flag) return true;
+                    result = false;
+                }
+            } catch (Throwable t) {
+                try {
+                    Object v = ref.getOrNull(rt, "isLogin");
+                    if (v instanceof Boolean flag) {
+                        if (flag) return true;
+                        result = false;
+                    }
+                } catch (Throwable ignore) {}
+            }
+        }
+        return result;
+    }
+
+    /** MobileQQ 的 NT 登录标记：与 AppRuntime.isLogin() 交叉核对，取不到时返回 null。 */
+    private Boolean mobileQQIsLoginByNT() {
+        Object app = appObject();
+        if (app == null) return null;
         try {
-            Object v = ref.call(rt, "isLogin");
+            Object v = ref.call(app, "isLoginByNT");
             return v instanceof Boolean flag ? flag : null;
         } catch (Throwable t) {
             return null;
@@ -1121,8 +1290,16 @@ public final class QQClient {
             Object cached = cachedSvc("getMsgService", 0);
             if (cached != null) return cached;
         }
-        try { return ref.call(s, "getMsgService"); }
-        catch (Throwable t) { if (logError) L.e("getMsgService", t); return null; }
+        Object value = null;
+        Throwable namedFailure = null;
+        try { value = ref.call(s, "getMsgService"); }
+        catch (Throwable t) { namedFailure = t; }
+        if (value == null) value = scanNoArgReturning(s, "IKernelMsgService");
+        if (value == null && namedFailure != null && logError) L.e("getMsgService", namedFailure);
+        if (value != null && s == session && msgSvcCache == null) {
+            msgSvcCache = new CachedSvc(s, value);
+        }
+        return value;
     }
     public Object getGroupService() { return cachedSvc("getGroupService", 1); }
     public Object getProfileService() { return cachedSvc("getProfileService", 2); }
@@ -1146,18 +1323,46 @@ public final class QQClient {
         try {
             Class<?> li = ref.cls(MSG_LISTENER);
             Object proxy = Proxy.newProxyInstance(ref.cl, new Class[]{li}, new ListenerHandler());
-            ref.call(msgService, "addKernelMsgListener", proxy);
+            try {
+                ref.call(msgService, "addKernelMsgListener", proxy);
+            } catch (Throwable named) {
+                if (!invokeAddListenerFallback(msgService, proxy)) throw named;
+            }
             if (session != targetSession) return;
             listenerSession = targetSession;
             listenerRegistered = true;
+            listenerError = "";
+            listenerAttempts = 0;
             L.i("Registered IKernelMsgListener (receiving messages)");
             tryRegisterGroupListener();
             tryRegisterBuddyListener();
             tryRegisterSearchListener(targetSession);
             refreshPendingRequestsAsync();
         } catch (Throwable t) {
-            L.e("Failed to register msg listener", t);
+            listenerAttempts++;
+            String message = t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : ": " + t.getMessage());
+            boolean changed = !message.equals(listenerError);
+            listenerError = message;
+            if (changed || listenerAttempts % 30 == 0) L.e("Failed to register msg listener", t);
         }
+    }
+
+    /** addKernelMsgListener 改名时按「单参且参数类型还是监听器接口」扫一遍。 */
+    private boolean invokeAddListenerFallback(Object service, Object proxy) {
+        for (Class<?> c = service.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() != 1) continue;
+                Class<?>[] p = m.getParameterTypes();
+                if (!p[0].getName().endsWith("IKernelMsgListener")) continue;
+                try {
+                    m.setAccessible(true);
+                    m.invoke(service, proxy);
+                    return true;
+                } catch (Throwable ignore) {}
+            }
+        }
+        return false;
     }
 
     private final class ListenerHandler implements InvocationHandler {
@@ -1269,24 +1474,77 @@ public final class QQClient {
     /** Strict current account probe. Unlike selfUin(), this never falls back to a cached account. */
     private String currentUin() {
         try {
-            Object rt = appRuntime();
-            if (rt != null) {
-                String u = tryStr(rt, "getCurrentUin");
-                if (u == null || u.isEmpty()) u = tryStr(rt, "getAccount");
-                if (u == null) return "";
-                u = u.trim();
-                if (u.isEmpty() || "0".equals(u)) return "";
-                if (!u.equals(selfUin)) { selfUin = u; selfNick = ""; groupInfoCache.clear(); }
-                if (selfNick.isEmpty()) {
-                    String nk = tryStr(rt, "getCurrentNickname");
-                    if (nk != null && !nk.isEmpty()) selfNick = nk;
+            for (Object rt : collectRuntimes()) {
+                if (rt == null) continue;
+                String u = null;
+                for (String method : new String[]{"getCurrentUin", "getCurrentAccountUin", "getAccount"}) {
+                    String v = tryStr(rt, method);
+                    if (validUin(v)) { u = v.trim(); break; }
                 }
-                identityAtMs = System.currentTimeMillis();
-                return u;
+                if (u == null) {
+                    try {
+                        Object v = ref.call(rt, "getLongAccountUin");
+                        long n = Ref.asLong(v);
+                        if (n > 0) u = String.valueOf(n);
+                    } catch (Throwable ignore) {}
+                }
+                if (u == null) {
+                    for (String field : new String[]{"lUin", "uin"}) {
+                        try {
+                            Object v = ref.getOrNull(rt, field);
+                            long n = Ref.asLong(v);
+                            if (n > 0) { u = String.valueOf(n); break; }
+                        } catch (Throwable ignore) {}
+                    }
+                }
+                if (u != null) {
+                    acceptUin(rt, u);
+                    return u;
+                }
+            }
+            Object kernel = kernelService;
+            if (kernel != null) {
+                for (String field : new String[]{"currentUin", "uin"}) {
+                    try {
+                        String v = Ref.asStr(ref.getOrNull(kernel, field));
+                        if (validUin(v)) { acceptUin(null, v.trim()); return v.trim(); }
+                    } catch (Throwable ignore) {}
+                }
+            }
+            // 只有在 AppRuntime / NT 明确处于登录态时，才用宿主缓存的最近登录号兜底
+            Boolean logged = appRuntimeIsLogin();
+            if (Boolean.TRUE.equals(logged) || (logged == null && Boolean.TRUE.equals(mobileQQIsLoginByNT()))) {
+                Object app = appObject();
+                if (app != null) {
+                    String v = tryStr(app, "getLastLoginUin");
+                    if (validUin(v)) { acceptUin(null, v.trim()); return v.trim(); }
+                }
             }
         } catch (Throwable t) { L.e("currentUin", t); }
         return "";
     }
+
+    private static boolean validUin(String value) {
+        if (value == null) return false;
+        String v = value.trim();
+        if (v.isEmpty() || v.length() > 20) return false;
+        for (int i = 0; i < v.length(); i++) if (v.charAt(i) < '0' || v.charAt(i) > '9') return false;
+        try { return Long.parseLong(v) > 0; } catch (NumberFormatException e) { return false; }
+    }
+
+    private void acceptUin(Object rt, String uin) {
+        if (!uin.equals(selfUin)) {
+            selfUin = uin;
+            selfNick = "";
+            groupInfoCache.clear();
+        }
+        if (selfNick.isEmpty() && rt != null) {
+            String nk = tryStr(rt, "getCurrentNickname");
+            if (nk != null && !nk.isEmpty()) selfNick = nk;
+        }
+        identityAtMs = System.currentTimeMillis();
+    }
+
     public String selfNick() {
         if (selfNick.isEmpty() || System.currentTimeMillis() - identityAtMs >= IDENTITY_TTL_MS) currentUin();
         return selfNick;
@@ -1297,9 +1555,9 @@ public final class QQClient {
         String cached = qqVersionCached;
         if (!cached.isEmpty()) return cached;
         try {
-            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
-            if (app instanceof Context) {
-                PackageInfo info = ((Context) app).getPackageManager()
+            Context app = appContext();
+            if (app != null) {
+                PackageInfo info = app.getPackageManager()
                         .getPackageInfo("com.tencent.mobileqq", 0);
                 if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
                     qqBuild = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
@@ -1319,15 +1577,6 @@ public final class QQClient {
         return qqBuild;
     }
 
-    /** QQ's own Application as a Context, for posting notifications under QQ's identity. */
-    public Context appContext() {
-        try {
-            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
-            if (app instanceof Context context) return context;
-        } catch (Throwable t) { L.e("appContext", t); }
-        return null;
-    }
-
     /** True only when the current account, NT session, message service and receive listener are ready. */
     public boolean isOnline() {
         long now = System.currentTimeMillis();
@@ -1340,49 +1589,87 @@ public final class QQClient {
 
     private boolean isOnlineUncached() {
         Object s = session;
-        if (s == null || !listenerRegistered || listenerSession != s) return false;
-        if (getMsgService(s, false) == null) return false;
-        if (loginActivityOnTop()) return false;
-        if (currentUin().isEmpty()) return false;
+        if (s == null) {
+            presence = new Presence(false, "session-missing", false, false, listenerRegistered,
+                    false, false, "unknown", ActivityState.topClass(), listenerError);
+            return false;
+        }
+        if (getMsgService(s, false) == null) {
+            presence = new Presence(false, "msg-service-missing", true, false, listenerRegistered,
+                    false, !currentUin().isEmpty(), "unknown", ActivityState.topClass(), listenerError);
+            return false;
+        }
+        if (!listenerRegistered || listenerSession != s) {
+            presence = new Presence(false, "listener-missing", true, true, false,
+                    false, !currentUin().isEmpty(), "unknown", ActivityState.topClass(), listenerError);
+            return false;
+        }
+        boolean loginVisible = loginActivityVisible();
+        String uin = currentUin();
+        boolean hasAccount = !uin.isEmpty();
+        if (loginVisible) {
+            presence = new Presence(false, "login-screen", true, true, true, true, hasAccount,
+                    "unknown", ActivityState.topClass(), listenerError);
+            return false;
+        }
         // AppRuntime 已经登出时，内核 session 对象短期还是活的、getCurrentUin() 也还回得出号，
         // 但收发已经不动了（2026-09-16 实测：`logout()` 之后群消息立刻停止入库，而这条判据
         // 当时还回 true）。不把这一条算进来的话，/healthz 会一直报 online=true、上游连接也没断，
         // 看守三条判据一条都不会触发，只能等人发现。
-        // 取不到运行时或调不通 isLogin 时不下结论（fail-open）：宁可晚重启一次，也不要因为
-        // 一次反射失败把 QQ 反复重启。
+        // 取不到运行时或调不通 isLogin 时不下结论（fail-open）。两个候选 runtime 都判为未登录时，
+        // 再用 MobileQQ.isLoginByNT() 交叉核对一次，避免多账号/延迟初始化把在线误判成掉线。
         Boolean loggedIn = appRuntimeIsLogin();
-        return loggedIn == null || loggedIn;
+        String runtimeLogin = loggedIn == null ? "unknown" : String.valueOf(loggedIn);
+        Boolean ntLogin = Boolean.FALSE.equals(loggedIn) ? mobileQQIsLoginByNT() : null;
+        if (!hasAccount) {
+            if (Boolean.FALSE.equals(loggedIn) && !Boolean.TRUE.equals(ntLogin)) {
+                presence = new Presence(false, "runtime-logout", true, true, true, false, false,
+                        runtimeLogin, ActivityState.topClass(), listenerError);
+                return false;
+            }
+            // AppRuntime 还在初始化/刚换号：给管理页一个更准确的说法。
+            presence = new Presence(false, "account-unknown", true, true, true, false, false,
+                    runtimeLogin, ActivityState.topClass(), listenerError);
+            return false;
+        }
+        if (Boolean.FALSE.equals(loggedIn)) {
+            if (Boolean.TRUE.equals(ntLogin)) {
+                presence = new Presence(true, "ready-nt", true, true, true, false, true,
+                        runtimeLogin, ActivityState.topClass(), listenerError);
+                return true;
+            }
+            presence = new Presence(false, "runtime-logout", true, true, true, false, true,
+                    runtimeLogin, ActivityState.topClass(), listenerError);
+            return false;
+        }
+        presence = new Presence(true, "ready", true, true, true, false, true,
+                runtimeLogin, ActivityState.topClass(), listenerError);
+        return true;
     }
-
-    private volatile long lastLoginActivityCheckMs;
-    private volatile boolean lastLoginActivityOnTop;
 
     /**
-     * Own-task inspection needs no cross-app task permission and catches stale sessions on LoginActivity.
-     * getAppTasks() is a system-server binder call; monitor asks every second, but the top activity
-     * cannot change usefully faster than a few seconds, so cache the answer for 5s.
+     * 登录页判定只认真正 resumed 的 Activity（见 {@link ActivityState}），不再扫描全部最近任务；
+     * 如果生命周期回调没能注册上，就退回 MobileQQ.getResumeActivity() 这个公开单点。
      */
-    private boolean loginActivityOnTop() {
-        long now = System.currentTimeMillis();
-        if (now - lastLoginActivityCheckMs < 5000L) return lastLoginActivityOnTop;
-        lastLoginActivityCheckMs = now;
+    private boolean loginActivityVisible() {
+        if (ActivityState.loginVisible()) return true;
+        if (ActivityState.registered()) return false;
+        Object app = appObject();
+        if (app == null) return false;
         try {
-            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
-            if (!(app instanceof Context)) return false;
-            ActivityManager am = (ActivityManager) ((Context) app).getSystemService(Context.ACTIVITY_SERVICE);
-            if (am == null) return false;
-            for (ActivityManager.AppTask task : am.getAppTasks()) {
-                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
-                ComponentName top = info == null ? null : info.topActivity;
-                if (top != null && "com.tencent.mobileqq.activity.LoginActivity".equals(top.getClassName())) {
-                    lastLoginActivityOnTop = true;
-                    return true;
-                }
-            }
-        } catch (Throwable ignore) {}
-        lastLoginActivityOnTop = false;
-        return false;
+            Object activity = ref.call(app, "getResumeActivity");
+            return activity != null && ActivityState.isLogin(activity.getClass().getName());
+        } catch (Throwable ignore) {
+            return false;
+        }
     }
+
+    /** healthz 用：最近一次在线判定的分项现场（会先刷新一次 200ms 缓存）。 */
+    public JSONObject onlineDetail() {
+        isOnline();
+        return presence.json();
+    }
+
     private String tryStr(Object o, String m) { try { return Ref.asStr(ref.call(o, m)); } catch (Throwable t) { return null; } }
 
     // ---------- VAS bubble / font on outbound send ----------

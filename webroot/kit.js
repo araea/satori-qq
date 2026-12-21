@@ -1,4 +1,4 @@
-// 模块管理页的共用部件（satori-qq 与 satori-wx 逐字相同）：root 调用、列表与开关、提示条与对话框、更新流程。
+// 知弦管理页的共用部件：root 调用、列表与开关、提示条与对话框、更新流程。
 // 所有 root 动作都经模块自带的 ctl.sh，界面这边只拼参数、不拼脚本。
 import { ICONS } from './icons.js';
 
@@ -178,13 +178,46 @@ export function iconButton(name, label, onClick) {
   return h('button', { class: 'icon-btn', type: 'button', 'aria-label': label, title: label, onclick: onClick }, icon(name));
 }
 
-/** 状态卡片：语调决定容器色与图标，文字本身必须已经说清状态。 */
-export function hero(label) {
-  const glyph = h('span');
+export function appLogo() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '18 18 72 72');
+  svg.setAttribute('class', 'logo');
+  svg.setAttribute('aria-hidden', 'true');
+  const bg = document.createElementNS(ns, 'rect');
+  bg.setAttribute('x', '18'); bg.setAttribute('y', '18');
+  bg.setAttribute('width', '72'); bg.setAttribute('height', '72');
+  bg.setAttribute('rx', '22'); bg.setAttribute('class', 'logo-bg');
+  const line = document.createElementNS(ns, 'path');
+  line.setAttribute('class', 'logo-line');
+  line.setAttribute('d', 'M73.57 37.96C70.01 34.22 63.7 32.47 57.67 33.56C51.65 34.64 47.14 38.33 46.33 42.86C45.52 47.38 48.56 51.8 54 54C59.44 56.2 62.48 60.62 61.67 65.14C60.86 69.67 56.35 73.36 50.33 74.44C44.3 75.53 37.99 73.78 34.43 70.04');
+  svg.append(bg, line);
+  return svg;
+}
+
+export function barButton(name, label, onClick) {
+  return h('button', { class: 'bar-btn', type: 'button', 'aria-label': label, title: label, onclick: onClick },
+    icon(name), h('span', { text: label }));
+}
+
+/** 状态卡片：语调决定容器色与图标，右侧给一组紧凑指标，一屏之内同时看到结论与关键数字。 */
+export function hero(label, options = {}) {
+  const glyph = h('span', { class: 'glyph' });
   const title = h('h3', { 'aria-live': 'polite', text: '正在检查' });
   const detail = h('p', { 'aria-live': 'polite' });
   const actions = h('div', { class: 'actions' });
-  const el = h('section', { class: 'hero neutral' }, h('div', { class: 'label' }, glyph, h('span', { text: label })), title, detail, actions);
+  const facts = [];
+  const valueNodes = (options.stats || []).map((stat) => {
+    const value = h('b', { text: '—' });
+    facts.push(h('div', { class: 'fact' }, h('span', { text: stat.label }), value));
+    return value;
+  });
+  const factBox = facts.length ? h('div', { class: 'hero-facts' }, facts) : null;
+  const el = h('section', { class: 'hero neutral' },
+    h('div', { class: 'hero-main' },
+      h('div', { class: 'label' }, glyph, h('span', { class: 'eyebrow', text: label })),
+      title, detail, actions),
+    factBox);
   const glyphs = { neutral: 'info', success: 'ok', warning: 'pending', error: 'error' };
   let key = '';
   return {
@@ -197,20 +230,65 @@ export function hero(label) {
       }
       setText(title, t);
       setText(detail, d || '');
-      const next = list.map((a) => a.label).join('|');
+      const next = JSON.stringify(list.map((a) => [a.label, a.icon || '', a.kind || '']));
       if (next !== key) {
         key = next;
-        actions.replaceChildren(...list.map((a, i) => button(a.label, i === 0 ? 'filled' : 'text', a.run)));
+        actions.replaceChildren(...list.map((a, i) => button(
+          a.label, a.kind || (i === 0 ? 'filled' : 'tonal'), a.run, a.icon || null)));
       }
+    },
+    setStat(index, text) {
+      if (valueNodes[index]) setText(valueNodes[index], text);
     },
   };
 }
 
-/** 定义列表：标签与值一一对应。 */
+/** 三段式链路：每个环节一枚状态图标 + 一句短说明，横向排开，一屏能扫完。 */
+export function stepper(labels) {
+  const STEP_ICON = { ok: 'check', wait: 'pending', fail: 'error', info: 'info' };
+  const nodes = labels.map((label) => {
+    const iconSlot = h('span', { class: 'step-icon' });
+    const title = h('b', { text: label });
+    const sub = h('span', { class: 'step-sub', text: '检查中' });
+    const el = h('div', { class: 'step info' }, iconSlot, h('span', { class: 'step-text' }, title, sub));
+    return { el, iconSlot, title, sub };
+  });
+  return {
+    el: h('div', { class: 'chain' }, nodes.map((n) => n.el)),
+    set(items) {
+      items.forEach((it, i) => {
+        const n = nodes[i];
+        if (!n) return;
+        const tone = it.tone || 'info';
+        if (n.el.dataset.tone !== tone) {
+          n.el.className = `step ${tone}`;
+          n.el.dataset.tone = tone;
+          n.iconSlot.replaceChildren(icon(STEP_ICON[tone] || 'info'));
+        }
+        setText(n.title, it.title || labels[i]);
+        setText(n.sub, it.sub || '');
+      });
+    },
+  };
+}
+
+/** 定义列表：标签与值一一对应，带语义色点，宽屏自动排成两列。 */
 export function dataList(labels) {
-  const values = labels.map(() => h('dd', { text: '—' }));
-  const el = h('dl', { class: 'data' }, labels.map((l, i) => h('div', {}, h('dt', { text: l }), values[i])));
-  return { el, set(list) { list.forEach((v, i) => setText(values[i], v)); } };
+  const items = labels.map((l) => (typeof l === 'string' ? { label: l } : l));
+  const dots = items.map(() => h('span', { class: 'diag-dot neutral' }));
+  const values = items.map(() => h('dd', { text: '—' }));
+  const rows = items.map((it, i) => h('div', { class: 'diag-row' },
+    h('dt', {}, dots[i], h('span', { text: it.label })), values[i]));
+  const el = h('dl', { class: 'data compact' }, rows);
+  return {
+    el,
+    set(list, tones = []) {
+      list.forEach((v, i) => {
+        if (values[i]) setText(values[i], v);
+        if (dots[i]) dots[i].className = `diag-dot ${tones[i] || 'neutral'}`;
+      });
+    },
+  };
 }
 
 let snackTimer = 0;
@@ -223,7 +301,7 @@ export function snack(message) {
   bar.textContent = message;
   bar.classList.add('show');
   clearTimeout(snackTimer);
-  snackTimer = setTimeout(() => bar.classList.remove('show'), 3200);
+  snackTimer = setTimeout(() => bar.classList.remove('show'), 3400);
 }
 
 export function confirmDialog({ title, body, ok = '确定', danger = false }) {
@@ -271,18 +349,16 @@ export async function copy(text, what) {
   snack(ok ? `已复制${what}` : `没能复制${what}`);
 }
 
-/** 直接到常用分组。跨过长表单时不弹出键盘，读屏焦点跟随标题。 */
-export function topBar(title, client, refresh) {
-  const jump = (glyph, label, id) => iconButton(glyph, label, () => {
-    const target = document.getElementById(id);
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  });
+/** 顶栏：品牌、实时状态胶囊、常用跳转与刷新。 */
+export function topBar(title, subtitle, statusNode, actions = []) {
   const el = h('header', { class: 'bar' },
-    h('div', { class: 'bar-content' }, h('div', { class: 'brand' },
-      h('h1', { text: title }), h('span', { text: `${client} · Satori` })),
-      jump('settings', '连接设置', 'connection'), jump('update', '检查更新', 'updates'), refresh));
-  addEventListener('scroll', () => el.classList.toggle('lifted', scrollY > 8), { passive: true });
+    h('div', { class: 'bar-content' },
+      h('div', { class: 'brand' },
+        appLogo(),
+        h('div', { class: 'brand-text' }, h('h1', { text: title }), h('span', { class: 'sub', text: subtitle }))),
+      statusNode,
+      h('div', { class: 'bar-actions' }, actions)));
+  addEventListener('scroll', () => el.classList.toggle('lifted', scrollY > 6), { passive: true });
   return el;
 }
 
@@ -358,10 +434,13 @@ export function updates(name, refresh) {
   const updNotes = h('div', { class: 'notes' });
   const details = h('details', { class: 'release-notes' }, h('summary', { text: '更新内容' }), updNotes);
   const updAction = button('更新', 'filled', install, 'download');
-  const updCard = h('section', { class: 'card', hidden: true }, updTitle, updBody, details, h('div', { class: 'row' }, updAction));
+  const updCard = h('section', { class: 'card update', hidden: true },
+    h('span', { class: 'card-kicker', text: '发现新版本' }), updTitle, updBody, details,
+    h('div', { class: 'row' }, updAction));
 
   const bootBody = h('p');
-  const bootCard = h('section', { class: 'card', hidden: true }, h('h2', { text: '重启手机后生效' }), bootBody,
+  const bootCard = h('section', { class: 'card boot', hidden: true },
+    h('span', { class: 'card-kicker', text: '等待重启手机' }), h('h2', { text: '重启手机后生效' }), bootBody,
     h('div', { class: 'row' }, button('立即重启', 'filled', reboot, 'restart')));
 
   const checkRow = item({ icon: 'update', title: '检查更新', onClick: () => check(true) });
@@ -418,7 +497,6 @@ export function updates(name, refresh) {
       state.source = source;
       state.manifest = m;
       state.checkedAt = Date.now();
-      // 有新版本时重新打开页面也能看到卡片。只保存检查时间，不把下载参数交给本地存储。
       pref('checkedAt', newer() ? 0 : state.checkedAt);
       pref('failedAt', 0);
       if (manual && !newer()) snack(state.staged ? '已安装，重启手机后生效' : '已是最新版本');

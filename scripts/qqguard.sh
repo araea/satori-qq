@@ -642,7 +642,9 @@ print_status_json() {
     frozen=false
     [ -n "$qpid" ] && qq_frozen "$qpid" "$uid" && frozen=true
     online=false
-    [ "$(field "$(healthz)" online)" = "true" ] && online=true
+    if [ "${QQGUARD_SKIP_HEALTHZ:-0}" != 1 ]; then
+        [ "$(field "$(healthz)" online)" = "true" ] && online=true
+    fi
     restarts=$(restart_history | grep -c . 2>/dev/null | tr -d ' '); is_num "$restarts" || restarts=0
     backoff=$(compute_backoff)
     lr=$(last_restart); lo=$(num LAST_ONLINE)
@@ -663,7 +665,9 @@ print_status() {
     frozen=no
     [ -n "$qpid" ] && qq_frozen "$qpid" "$uid" && frozen=yes
     online=no
-    [ "$(field "$(healthz)" online)" = "true" ] && online=yes
+    if [ "${QQGUARD_SKIP_HEALTHZ:-0}" != 1 ]; then
+        [ "$(field "$(healthz)" online)" = "true" ] && online=yes
+    fi
     restarts=$(restart_history | grep -c . 2>/dev/null | tr -d ' '); is_num "$restarts" || restarts=0
     backoff=$(compute_backoff); lr=$(last_restart)
     dead=""

@@ -42,7 +42,7 @@ plugins:
 
 ## 检查后台状态
 
-在 root shell 运行 `sh /data/adb/satori-qq/qqguard.sh status --json`。用 `running` 判断看守是否在运行，`online` 表示本次探测到的 QQ 登录状态。详见[后台看守](docs/qqguard.md)。
+在 root shell 运行 `sh /data/adb/satori-qq/qqguard.sh status --json`。用 `running` 判断看守是否在运行，`online` 表示本次探测到的 QQ 登录状态。管理页会用「内核通道未就绪 / 正在识别账号 / 等待登录」区分端口就绪但还没接通 QQ 内核的情况；排查时点「复制报告」即可带走不含令牌与账号的诊断。详见[后台看守](docs/qqguard.md) 与[运行行为](docs/usage.md)。
 
 ## 限制 / 风险
 

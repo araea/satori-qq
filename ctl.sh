@@ -6,6 +6,7 @@
 #   ctl.sh set-enabled 0|1          模块主开关；关闭时暂停看守，重新开启时恢复关闭前的看守
 #   ctl.sh guard start|stop|kill    常驻守护：保活 / 暂停 / 暂停并关闭 QQ
 #   ctl.sh open | relaunch          打开 QQ / 重新启动 QQ（保持看守原来的模式）
+#   ctl.sh notify-settings          打开 QQ 的通知设置（常驻通知权限被关闭时用）
 #   ctl.sh update-check [cloud] | update-install <url> <sha256> | reboot
 #   ctl.sh purge                    清掉 QQ 目录里属于模块的东西（卸载模块前用）
 #
@@ -56,10 +57,7 @@ probe() {
     fi
     [ -f "$CONF" ] && echo "config=$(b64 < "$CONF")"
     [ -f "$FLAG" ] && echo "enabled=$(cat "$FLAG")"
-    if pm path "$PKG" >/dev/null 2>&1; then
-        echo installed=1
-        dumpsys package "$PKG" | sed -n 's/^ *versionCode=\([0-9]*\).*/qq_version_code=\1/p; s/^ *versionName=/qq_version=/p' | head -n 2
-    fi
+    if pm path "$PKG" >/dev/null 2>&1; then echo installed=1; fi
     pid=$(pidof "$PKG" | cut -d ' ' -f 1)
     echo "pid=$pid"
     if [ -n "$pid" ]; then
@@ -67,18 +65,34 @@ probe() {
         if [ "$(sed -n 's/^frozen //p' /sys/fs/cgroup$cg/cgroup.events 2>/dev/null)" = 1 ] \
             || grep -q freezer /proc/$pid/wchan 2>/dev/null; then echo frozen=1; fi
     fi
-    g=$(guard status --json 2>/dev/null | grep '^{' | tail -n 1)
-    [ -n "$g" ] && echo "guard=$(printf '%s' "$g" | b64)"
     # 服务的 /healthz 不要令牌。先问设置里的端口；改了端口还没重启 QQ 时，旧服务还在默认端口上。
+    hz=
     port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
     for p in ${port:-3001} 3001; do
         [ -n "$pid" ] || break
         h=$(curl -s -m 3 --noproxy '*' "http://127.0.0.1:$p/healthz" 2>/dev/null)
         case $h in
-            '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; break ;;
+            '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; hz=$h; break ;;
         esac
         [ "$p" = 3001 ] && break
     done
+    # 服务在线时版本号直接取 /healthz，少跑一次昂贵的 dumpsys package；没服务时才回退。
+    if [ -n "$hz" ]; then
+        v=$(printf '%s' "$hz" | sed -n 's/.*"qq_version":"\([^"]*\)".*/\1/p')
+        c=$(printf '%s' "$hz" | sed -n 's/.*"qq_version_code":\([0-9][0-9]*\).*/\1/p')
+    else
+        v=; c=
+    fi
+    if [ -z "$v" ] && [ -n "$(pm path "$PKG" 2>/dev/null)" ]; then
+        dump=$(dumpsys package "$PKG" 2>/dev/null)
+        c=$(printf '%s\n' "$dump" | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -n 1)
+        v=$(printf '%s\n' "$dump" | sed -n 's/^ *versionName=//p' | head -n 1)
+    fi
+    [ -n "$v" ] && echo "qq_version=$v"
+    [ -n "$c" ] && echo "qq_version_code=$c"
+    # 看守的 online 字段只是重复探测；管理页已经拿了 /healthz，这里跳过第二次 curl。
+    g=$(QQGUARD_SKIP_HEALTHZ=1 guard status --json 2>/dev/null | grep '^{' | tail -n 1)
+    [ -n "$g" ] && echo "guard=$(printf '%s' "$g" | b64)"
     echo "now=$(date +%s)"
 }
 
@@ -144,6 +158,12 @@ set_enabled() {
 }
 
 open_app() { monkey -p $PKG -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; }
+
+notify_settings() {
+    am start -a android.settings.APP_NOTIFICATION_SETTINGS \
+        --es android.provider.extra.APP_PACKAGE "$PKG" --user 0 >/dev/null 2>&1 || true
+    echo ok=1
+}
 
 # 不能直接 force-stop：看守把系统里的「强行停止」当成用户意愿，会自己转入 PAUSED。
 # 所以保活中就先暂停、关 QQ、重新打开，再恢复保活。
@@ -233,10 +253,11 @@ case $1 in
     set-enabled) set_enabled "$2" ;;
     guard) case $2 in start|stop|kill) guard "$2" >/dev/null 2>&1 && echo ok=1 || echo "error=看守没有响应" ;; *) exit 2 ;; esac ;;
     open) open_app ;;
+    notify-settings) notify_settings ;;
     relaunch) relaunch ;;
     update-check) update_check "$2" ;;
     update-install) update_install "$2" "$3" ;;
     reboot) svc power reboot 2>/dev/null || reboot ;;
     purge) purge ;;
-    *) echo "usage: ctl.sh probe|stealth|write-config|set-enabled|guard|open|relaunch|update-check|update-install|purge|reboot" >&2; exit 2 ;;
+    *) echo "usage: ctl.sh probe|stealth|write-config|set-enabled|guard|open|relaunch|update-check|update-install|purge|notify-settings|reboot" >&2; exit 2 ;;
 esac

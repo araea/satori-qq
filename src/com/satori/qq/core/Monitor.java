@@ -2,8 +2,6 @@ package com.satori.qq.core;
 
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.os.Handler;
-import android.os.Looper;
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
@@ -90,7 +88,7 @@ final class Monitor {
             if (cfg.enabled) startServing(); else enterStandby();
             watchSwitch();
         });
-        new Handler(Looper.getMainLooper()).post(bootstrap::start);
+        bootstrap.start();
     }
 
     /**
@@ -222,15 +220,23 @@ final class Monitor {
         long nextHeartbeat = System.currentTimeMillis() + interval;
         while (serving && gen == generation) {
             try {
-                Thread.sleep(1000);
-                if (!serving || gen != generation) return;
-                boolean online = qq.isOnline();
+                // 先判在线并刷新通知：即使某个内核探针抛异常，常驻通知也不会因此整拍跳过。
+                boolean online = false;
+                try {
+                    online = qq.isOnline();
+                } catch (Throwable t) {
+                    L.e("online probe", t);
+                }
                 try {
                     refreshNotice(online);
                 } catch (Throwable t) {
                     L.e("notice tick", t);
                 }
-                qq.sustainKernel(cfg.kernelForeground && online && events.hasClients());
+                try {
+                    qq.sustainKernel(cfg.kernelForeground && online && events.hasClients());
+                } catch (Throwable t) {
+                    L.e("sustain kernel", t);
+                }
                 long now = System.currentTimeMillis();
                 if (online != previous) {
                     store.touchLogin();
@@ -252,10 +258,13 @@ final class Monitor {
                     events.heartbeat(now, interval);
                 }
                 events.flushAwaiting();
-            } catch (InterruptedException ie) {
-                return;
             } catch (Throwable ignore) {
                 // 一拍出错不能让循环死掉
+            }
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException ie) {
+                return;
             }
         }
     }
@@ -344,6 +353,9 @@ final class Monitor {
      */
     private void refreshNotice(boolean online) {
         if (!serving) return;
+        Context ready = qq.appContext();
+        // 会话可能比 Application 早到：补挂一次 Keepalive（install 幂等）。
+        if (contextReady(ready)) Keepalive.install(ready);
         // 唤醒锁不依赖通知是否可见：模块开启、服务在跑，就自动持有；关闭时 enterStandby 释放。
         try {
             WakeLockCtl wake = wakeLock();
@@ -353,7 +365,7 @@ final class Monitor {
         }
         StatusNotice n = notice;
         if (n == null || !n.available()) {
-            Context ctx = qq.appContext();
+            Context ctx = ready != null ? ready : qq.appContext();
             if (ctx == null) return; // Application not created yet; try again next tick
             StatusNotice created = new StatusNotice(ctx);
             if (!created.available()) return;
@@ -464,6 +476,7 @@ final class Monitor {
                 .put("config_revision", cfg.revision)
                 .put("config_status", cfg.source)
                 .put("online", qq.isOnline())
+                .put("online_detail", qq.onlineDetail())
                 .put("listening", listening())
                 .put("self_id", identity.selfUin())
                 .put("qq_version", qq.qqVersion())
@@ -522,6 +535,7 @@ final class Monitor {
         return new JSONObject()
                 .put("enabled", cfg.enabled)
                 .put("online", online)
+                .put("online_detail", qq.onlineDetail())
                 .put("good", online)
                 .put("online_since_epoch_ms", gate.onlineSinceMs())
                 .put("outbound_guard", gate.stats())

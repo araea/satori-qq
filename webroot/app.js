@@ -25,7 +25,7 @@ function readProbe(r) {
   S.d = {
     module: p.module === '1', disabled: p.disabled === '1', removing: p.removing === '1', updatePending: p.update === '1',
     version: p.version || '', updateVersion: p.update_version || '', enabled: p.enabled !== '0',
-    installed: p.installed === '1', qqVersion: p.qq_version || '', pid: Number(p.pid) || 0, frozen: p.frozen === '1',
+    installed: p.installed === '1', qqVersion: p.qq_version || '', qqCode: p.qq_version_code || '', pid: Number(p.pid) || 0, frozen: p.frozen === '1',
   };
   const text = fromB64(p.config);
   S.config = parseJson(text);
@@ -175,7 +175,10 @@ function diagnostics() {
   const keeper = !g ? '不可用' : `${g.mode === 'ARMED' ? '保活中' : '已暂停'} · 1 小时内重启 ${g.restarts_1h || 0} 次`;
   const source = !hz ? '—' : { module: `管理页（第 ${hz.config_revision} 版）`, default: '默认值', 'module-invalid': 'config.json 无效' }[hz.config_status]
     || String(hz.config_status || '—').replace(/^file:/, '文件 ');
-  return [!dd ? '未知' : dd.enabled ? '开启' : '已关闭', module, running, dd?.qqVersion || (dd?.installed ? '已安装' : '未安装'),
+  const version = dd?.qqVersion || hz?.qq_version;
+  const build = dd?.qqCode || hz?.qq_version_code;
+  const client = version ? `${version}${build ? `（${build}）` : ''}` : (dd?.installed ? '已安装' : '未安装');
+  return [!dd ? '未知' : dd.enabled ? '开启' : '已关闭', module, running, client,
     compat, source, notice, wake, failures, sessionErrors, keeper];
 }
 
@@ -231,17 +234,16 @@ let formBase = null;
 const formValue = () => JSON.stringify([portField.value, tokenField.value, toggles.map((t) => t.input.checked)]);
 
 document.body.append(
-  topBar('知弦', refreshBtn),
+  topBar('知弦', 'QQ', refreshBtn),
   h('main', {},
-    h('div', { class: 'brand' }, h('h2', { text: '知弦' }), h('p', { text: 'QQ 的 Satori 服务' })),
     up.cards,
-    h('div', { style: 'margin-top:16px' }, heroCard.el),
+    heroCard.el,
     h('div', { class: 'metrics' },
       h('div', { class: 'metric' }, h('span', { text: '客户端' }), clientsValue),
       h('div', { class: 'metric' }, h('span', { text: '连续在线' }), uptimeValue)),
     section('连接链路'), group(...chain),
     section('连接'), group(endpoint, tokenRow),
-    section('连接设置'),
+    section('连接设置', 'connection'),
     h('div', { class: 'form' },
       h('label', { class: 'field' }, portField, h('span', { text: '本机端口' })), portHint,
       h('label', { class: 'field' }, tokenField, h('span', { text: '连接令牌' }), eye), tokenHint),
@@ -252,8 +254,8 @@ document.body.append(
     section('模块'), group(moduleSwitch),
     section('常驻守护'), group(guardSwitch, openRow, relaunchRow, killRow),
     note('看守 qqguard 在 root 侧运行：QQ 被冻结时解冻、异常退出时按预算拉起。KernelSU 模块列表里知弦的「操作」按钮同样切换它。'),
-    section('更新'), up.list,
-    note('更新来自 GitHub 发布页，下载后校验 sha256，再由 root 管理器安装。模块更新需要重启手机才会生效。'),
+    section('更新', 'updates'), up.list,
+    note('优先使用阿里云，失败时切换到 GitHub。安装前核对 SHA-256，重启手机后生效。'),
     section('诊断'), diag.el,
     h('div', { class: 'row' }, button('复制报告', 'tonal', () => copy(report(), '诊断报告'), 'copy')),
     note('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。'),

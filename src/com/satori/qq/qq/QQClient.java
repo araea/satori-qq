@@ -4,6 +4,7 @@ import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageInfo;
+import android.os.Build;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
 import com.satori.qq.packet.PacketSvc;
@@ -176,6 +177,7 @@ public final class QQClient {
     private volatile long runtimeCachedAtMs;
     private static final long RUNTIME_TTL_MS = 1_000L;
     private volatile String qqVersionCached = "";
+    private volatile long qqBuild;
     public static final long MEMBER_CACHE_FRESH_MS = 10 * 60_000L;
     private final Set<Long> groupMemberWarmups =
             ConcurrentHashMap.newKeySet();
@@ -1300,6 +1302,7 @@ public final class QQClient {
                 PackageInfo info = ((Context) app).getPackageManager()
                         .getPackageInfo("com.tencent.mobileqq", 0);
                 if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
+                    qqBuild = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
                     qqVersionCached = info.versionName;
                     return info.versionName;
                 }
@@ -1308,6 +1311,12 @@ public final class QQClient {
             L.e("qqVersion", t);
         }
         return "";
+    }
+
+    /** 同名更新只改 versionCode。协议里的版本字符串仍然只用 versionName。 */
+    public long qqVersionCode() {
+        if (qqVersionCached.isEmpty()) qqVersion();
+        return qqBuild;
     }
 
     /** QQ's own Application as a Context, for posting notifications under QQ's identity. */

@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # QQ 升级后一条命令核对知弦：
-#   1. 把手机上装着的 QQ 安装包存进 ~/archive/qq-apk/qq-<版本>.apk（已有就跳过）；
+#   1. 把手机上装着的 QQ 安装包存进 ~/archive/qq-apk/qq-<版本>+<构建号>.apk（已有就跳过）；
 #   2. 与上一个版本的安装包做 dex-diff（模块点名的类、内核包的增删、成员签名变化），
 #      报告存成 ~/archive/qq-apk/diff-<旧>-<新>.txt；
 #   3. 让运行中的模块强制重算内核接口面自检，列出缺了什么、哪些调用的签名对不上；
@@ -25,18 +25,33 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$ARCHIVE"
 
-ver=$(su -c "dumpsys package com.tencent.mobileqq" | sed -n 's/^ *versionName=//p' | head -1)
-[ -n "$ver" ] || { echo "读不到 QQ 版本（root？）" >&2; exit 1; }
+[[ $KEEP =~ ^[1-9][0-9]*$ ]] || { echo "--keep 必须是正整数" >&2; exit 2; }
+info=$(su -c "dumpsys package com.tencent.mobileqq")
+name=$(sed -n 's/^ *versionName=//p' <<< "$info" | head -1)
+code=$(sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' <<< "$info" | head -1)
+[[ $name =~ ^[0-9]+(\.[0-9]+)+$ && $code =~ ^[0-9]+$ ]] || { echo "读不到 QQ 版本（root？）" >&2; exit 1; }
+ver="$name+$code"
 apk="$ARCHIVE/qq-$ver.apk"
 if [ ! -s "$apk" ]; then
   base=$(su -c "pm path com.tencent.mobileqq" | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
   echo "== 存安装包 $ver"
-  su -c "cat '$base'" > "$apk.part" && mv "$apk.part" "$apk"
+  part=$(mktemp "$ARCHIVE/.qq-apk.XXXXXX")
+  trap 'rm -f -- "$part"' EXIT
+  su -c "cat '$base'" > "$part"
+  [ -s "$part" ] || exit 1
+  mv "$part" "$apk"
 fi
 
-# 版本号按数字排序，取当前版本之前最近的一份当基线。
-prev=$(ls "$ARCHIVE"/qq-*.apk 2>/dev/null | sed 's|.*/qq-||; s|\.apk$||' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n \
-  | awk -v v="$ver" '$0 == v { print last; exit } { last = $0 }')
+# 老归档缺少构建号时按同名首版排序。回退安装时绝不清理更新的包。
+mapfile -t versions < <(find "$ARCHIVE" -maxdepth 1 -type f -size +0c -name 'qq-*.apk' -printf '%f\n' |
+  sed -nE 's/^qq-([0-9]+(\.[0-9]+)+(\+[0-9]+)?)\.apk$/\1/p' | sort -V)
+previous=()
+for item in "${versions[@]}"; do
+  [ "$item" != "$ver" ] || break
+  previous+=("$item")
+done
+prev=
+if (( ${#previous[@]} )); then prev=${previous[-1]}; fi
 if [ -n "$prev" ]; then
   report="$ARCHIVE/diff-$prev-$ver.txt"
   echo "== dex-diff $prev → $ver"
@@ -54,7 +69,7 @@ if out=$(curl -s -m 30 -X POST "http://127.0.0.1:$PORT/v1/internal/compat" -H 'c
 import json, sys
 d = json.loads(sys.argv[1])
 s = d.get('static', {})
-print('   QQ %s：%s/%s 通过' % (s.get('qq_version'), s.get('passed'), s.get('total')))
+print('   QQ %s (%s)：%s/%s 通过' % (s.get('qq_version'), s.get('qq_version_code', '未知构建'), s.get('passed'), s.get('total')))
 for m in s.get('missing', []):
     print('   缺', m.get('kind'), m.get('name'), m.get('detail', ''))
 o = d.get('observed', {})
@@ -68,9 +83,8 @@ else
   echo "   127.0.0.1:$PORT 没有响应（模块没在跑？）"
 fi
 
-# 只留最新的 $KEEP 份安装包。
-ls "$ARCHIVE"/qq-*.apk | sed 's|.*/qq-||; s|\.apk$||' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n \
-  | head -n -"$KEEP" | while read -r old; do
-    echo "== 删旧安装包 qq-$old.apk"
-    rm -f "$ARCHIVE/qq-$old.apk"
-  done
+# 只清理已排序且确实比当前版本旧的归档。
+for ((i=0; i + KEEP <= ${#previous[@]}; i++)); do
+  echo "== 删旧安装包 qq-${previous[i]}.apk"
+  rm -f -- "$ARCHIVE/qq-${previous[i]}.apk"
+done

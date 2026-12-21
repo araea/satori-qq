@@ -6,7 +6,7 @@
 #   ctl.sh set-enabled 0|1          模块主开关；关闭时暂停看守，重新开启时恢复关闭前的看守
 #   ctl.sh guard start|stop|kill    常驻守护：保活 / 暂停 / 暂停并关闭 QQ
 #   ctl.sh open | relaunch          打开 QQ / 重新启动 QQ（保持看守原来的模式）
-#   ctl.sh update-check | update-install <url> <sha256> | reboot
+#   ctl.sh update-check [cloud] | update-install <url> <sha256> | reboot
 #   ctl.sh purge                    清掉 QQ 目录里属于模块的东西（卸载模块前用）
 #
 # 输出是 key=value 行，任意文本走 base64。参数都由界面生成，这里仍逐一校验。
@@ -50,12 +50,15 @@ probe() {
     { [ -d "$U" ] || [ -f "$M/update" ]; } && echo update=1
     echo "version=$(prop version "$M/module.prop")"
     echo "version_code=$(prop versionCode "$M/module.prop")"
-    [ -f "$U/module.prop" ] && echo "update_version=$(prop version "$U/module.prop")"
+    if [ -f "$U/module.prop" ]; then
+        echo "update_version=$(prop version "$U/module.prop")"
+        echo "update_code=$(prop versionCode "$U/module.prop")"
+    fi
     [ -f "$CONF" ] && echo "config=$(b64 < "$CONF")"
     [ -f "$FLAG" ] && echo "enabled=$(cat "$FLAG")"
     if pm path "$PKG" >/dev/null 2>&1; then
         echo installed=1
-        echo "qq_version=$(dumpsys package "$PKG" | sed -n 's/^ *versionName=//p' | head -n 1)"
+        dumpsys package "$PKG" | sed -n 's/^ *versionCode=\([0-9]*\).*/qq_version_code=\1/p; s/^ *versionName=/qq_version=/p' | head -n 2
     fi
     pid=$(pidof "$PKG" | cut -d ' ' -f 1)
     echo "pid=$pid"
@@ -154,26 +157,55 @@ relaunch() {
     echo ok=1
 }
 
-# ---- 更新：读 module.prop 的 updateJson，下载、校验后交给 root 管理器安装（两仓的这一段逐字相同） ----
+# ---- 更新：云端仅托管静态副本。管理页验签后才会请求安装，命令行默认仍取 GitHub。 ----
+REPO=${ID%_*}-${ID#*_}
+CLOUD=https://120.26.241.127/bot-updates/$REPO
+GITHUB=https://github.com/araea/$REPO/releases/download
 
 update_check() {
-    url=$(prop updateJson "$M/module.prop")
+    if [ "$1" = cloud ]; then
+        url=$CLOUD/latest/signed.json
+        limit=6
+    else
+        url=$(prop updateJson "$M/module.prop")
+        limit=20
+    fi
     [ -n "$url" ] || { echo "error=模块没有声明 updateJson"; return 1; }
-    body=$(curl -fsSL --proto '=https' --proto-redir '=https' -m 20 -- "$url" 2>/dev/null) || { echo "error=连不上 GitHub"; return 1; }
+    body=$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-filesize 131072 -m "$limit" -- "$url" 2>/dev/null) ||
+        { echo "error=无法读取更新清单"; return 1; }
     printf 'manifest=%s\n' "$(printf '%s' "$body" | b64)"
 }
 
 update_install() (
     url=$1 sum=$2
-    case $url in https://*) ;; *) echo "error=只接受 https 下载地址"; exit 2 ;; esac
+    case $url in "$GITHUB/"*) ;; *) echo "error=安装包来源不匹配"; exit 2 ;; esac
+    path=${url#"$GITHUB/"}
+    case "$ID" in
+        satori_qq) pattern='^[0-9]+-[0-9]+[.][0-9]+[.][0-9]+/SatoriQQ-module[.]zip$' ;;
+        satori_wx) pattern='^v[0-9]+[.][0-9]+[.][0-9]+/satori-wx-server-v[0-9]+[.][0-9]+[.][0-9]+[.]zip$' ;;
+    esac
+    case "$path$sum" in *[!a-zA-Z0-9./-]*) echo "error=安装参数无效"; exit 2 ;; esac
+    printf '%s' "$path" | grep -Eq "$pattern" || { echo "error=安装包路径不匹配"; exit 2; }
     printf '%s' "$sum" | grep -Eq '^[0-9a-f]{64}$' || { echo "error=缺少校验值"; exit 2; }
     umask 077
     tmp=$(mktemp -d "/data/adb/$ID-update.XXXXXX") || { echo "error=无法创建更新目录"; exit 1; }
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     f=$tmp/module.zip
-    curl -fsSL --proto '=https' --proto-redir '=https' -m 300 -o "$f" -- "$url" 2>/dev/null || { echo "error=下载失败"; exit 1; }
-    [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = "$sum" ] || { echo "error=校验失败，安装包与清单不符"; exit 1; }
+    verified=0
+    error=下载失败
+    for source in "$CLOUD" "$GITHUB"; do
+        limit=30
+        [ "$source" = "$CLOUD" ] || limit=300
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-filesize 16777216 \
+            -m "$limit" -o "$f" -- "$source/$path" 2>/dev/null || continue
+        if [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = "$sum" ]; then
+            verified=1
+            break
+        fi
+        error=校验失败，安装包与清单不符
+    done
+    [ "$verified" = 1 ] || { echo "error=$error"; exit 1; }
     if [ -x /data/adb/ksud ]; then log=$(/data/adb/ksud module install "$f" 2>&1)
     elif [ -x /data/adb/apd ]; then log=$(/data/adb/apd module install "$f" 2>&1)
     elif command -v magisk >/dev/null 2>&1; then log=$(magisk --install-module "$f" 2>&1)
@@ -202,7 +234,7 @@ case $1 in
     guard) case $2 in start|stop|kill) guard "$2" >/dev/null 2>&1 && echo ok=1 || echo "error=看守没有响应" ;; *) exit 2 ;; esac ;;
     open) open_app ;;
     relaunch) relaunch ;;
-    update-check) update_check ;;
+    update-check) update_check "$2" ;;
     update-install) update_install "$2" "$3" ;;
     reboot) svc power reboot 2>/dev/null || reboot ;;
     purge) purge ;;

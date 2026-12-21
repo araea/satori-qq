@@ -116,7 +116,7 @@ export function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
-export const section = (title) => h('h3', { class: 'section-title', text: title });
+export const section = (title, id) => h('h2', { class: 'section-title', text: title, id, tabindex: id ? '-1' : null });
 export const note = (text) => h('p', { class: 'note', text });
 export const group = (...items) => h('div', { class: 'group' }, items.map((i) => i.el || i));
 
@@ -228,13 +228,30 @@ export function snack(message) {
 
 export function confirmDialog({ title, body, ok = '确定', danger = false }) {
   return new Promise((resolve) => {
-    const done = (v) => { scrim.remove(); resolve(v); };
-    const scrim = h('div', { class: 'scrim', onclick: (e) => e.target === scrim && done(false) },
-      h('div', { class: 'dialog', role: 'alertdialog', 'aria-modal': 'true' },
-        h('h4', { text: title }), body ? h('p', { text: body }) : null,
-        h('div', { class: 'row' }, button('取消', 'text', () => done(false)), button(ok, danger ? 'danger' : 'filled', () => done(true)))));
+    const origin = document.activeElement;
+    const done = (value) => {
+      scrim.remove();
+      if (origin?.isConnected) origin.focus({ preventScroll: true });
+      resolve(value);
+    };
+    const cancel = button('取消', 'text', () => done(false));
+    const accept = button(ok, danger ? 'danger' : 'filled', () => done(true));
+    const scrim = h('div', {
+      class: 'scrim',
+      onclick: (e) => e.target === scrim && done(false),
+      onkeydown: (e) => {
+        if (e.key === 'Escape') done(false);
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          (document.activeElement === cancel ? accept : cancel).focus();
+        }
+      },
+    }, h('div', { class: 'dialog', role: 'alertdialog', 'aria-modal': 'true',
+      'aria-labelledby': 'confirm-title', 'aria-describedby': body ? 'confirm-detail' : null },
+      h('h4', { id: 'confirm-title', text: title }), body ? h('p', { id: 'confirm-detail', text: body }) : null,
+      h('div', { class: 'row' }, cancel, accept)));
     document.body.append(scrim);
-    scrim.querySelector('.btn:last-child').focus();
+    cancel.focus();
   });
 }
 
@@ -254,10 +271,18 @@ export async function copy(text, what) {
   snack(ok ? `已复制${what}` : `没能复制${what}`);
 }
 
-/** 顶栏：页面滚过大标题后显示小标题并抬升。 */
-export function topBar(title, actions) {
-  const el = h('header', { class: 'bar' }, h('h1', { text: title }), actions);
-  addEventListener('scroll', () => el.classList.toggle('lifted', scrollY > 48), { passive: true });
+/** 直接到常用分组。跨过长表单时不弹出键盘，读屏焦点跟随标题。 */
+export function topBar(title, client, refresh) {
+  const jump = (glyph, label, id) => iconButton(glyph, label, () => {
+    const target = document.getElementById(id);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  });
+  const el = h('header', { class: 'bar' },
+    h('div', { class: 'bar-content' }, h('div', { class: 'brand' },
+      h('h1', { text: title }), h('span', { text: `${client} · Satori` })),
+      jump('settings', '连接设置', 'connection'), jump('update', '检查更新', 'updates'), refresh));
+  addEventListener('scroll', () => el.classList.toggle('lifted', scrollY > 8), { passive: true });
   return el;
 }
 
@@ -296,42 +321,68 @@ export function ago(ms) {
 const CHECK_OK_GAP = 6 * 3600e3;
 const CHECK_FAIL_GAP = 30 * 60e3;
 
-/**
- * 检查更新与一键更新。清单是发布附带的 update.json（模块页的 updateJson 也读它）；下载、sha256 校验与安装都在
- * ctl.sh 里做，安装交给 root 管理器自己的命令（ksud / apd / magisk），装好的更新重启手机后合并。
- *
- * 返回 { cards, list, sync(probe) }：cards 放在页首，list 放在「更新」分组里。
- */
-export function updates(name, refresh) {
-  const state = { installed: '', code: 0, staged: '', manifest: null, checking: false, installing: false, error: '', checkedAt: Number(pref('checkedAt')) || 0 };
+// 只接受维护者在发布机上签过的原始清单。旧 WebView 没有 WebCrypto 时直接回到 GitHub。
+const UPDATE_KEY = 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAk/8P/QaS2scPYY1vCd7Vs2Ntdg1PpA1oQXqJ2InVdtvvvqLUovwt9RktEDc+bvLWgpTBGB/rCi//XI7WXeA/uFfoE7rAtUehb9eyQs5rjCaTnvLoKQNqL6Zekuc/kTqhNrN40LNZk8we9e9PIWJGqAsY55YY56/N5js+TVtPzMgxcTtMj1jzWsZcbb+h5JTlVvMpEAxs450zkerkAwurYA10/J5E9jFA/PjDf9GGmDtI4fG0v+bto7Sf2XZCMuE2Mjcek5jacy2GboFpPKy/kMCVdO28FvIwes/+Vm8sBgpd+hJwEdNm+C68OoBTpCWyyUbrEP+zm9tlJyjU7rpd8GZDP78Z3tcB2N81d9rr/NtC9Zci87dNGI2RCw1JMEelrDriLqMswIODuXuWntaKXyrxk18HNyEj4R+fZnM75JPZfwLmJyUzbxJvI2Z32u7OmSH2fqS1knaquwT95EWqlr9oasDezU2ossnZugAp2f2lQhS1I/fKSrjDMIzklYOXAgMBAAE=';
+const bytes = (text) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 
-  const updTitle = h('h4');
+async function cloudManifest() {
+  if (!window.crypto?.subtle) return null;
+  const result = await ctl('update-check', 'cloud');
+  const envelope = parseJson(fromB64(result.kv.manifest));
+  if (!envelope?.payload || !envelope.signature) return null;
+  const key = await crypto.subtle.importKey('spki', bytes(UPDATE_KEY),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  const data = bytes(envelope.payload);
+  if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, bytes(envelope.signature), data)) return null;
+  return parseJson(new TextDecoder().decode(data));
+}
+
+// 把项目、构建号、标签、路径绑在一起，避免两个模块误用彼此的清单。
+function validRelease(m) {
+  if (!m || !Number.isSafeInteger(m.versionCode) || m.versionCode <= 0 || typeof m.version !== 'string'
+      || !/^[0-9a-f]{64}$/.test(m.sha256 || '') || !Number.isSafeInteger(m.size) || m.size < 1) return false;
+  const wx = MODULE_ID === 'satori_wx';
+  if (!(wx ? /^v\d+\.\d+\.\d+$/ : /^\d+\.\d+\.\d+$/).test(m.version)) return false;
+  const tag = wx ? m.version : `${m.versionCode}-${m.version}`;
+  const file = wx ? `satori-wx-server-${tag}.zip` : 'SatoriQQ-module.zip';
+  const repo = wx ? 'satori-wx' : 'satori-qq';
+  return m.tag === tag && m.zipUrl === `https://github.com/araea/${repo}/releases/download/${tag}/${file}`;
+}
+
+/** 返回页首的更新与重启卡、检查行和随设备状态刷新的 sync。 */
+export function updates(name, refresh) {
+  const state = { installed: '', code: 0, staged: '', stagedCode: 0, manifest: null, source: '', checking: false, installing: false, error: '', checkedAt: Number(pref('checkedAt')) || 0 };
+
+  const updTitle = h('h2');
   const updBody = h('p');
   const updNotes = h('div', { class: 'notes' });
+  const details = h('details', { class: 'release-notes' }, h('summary', { text: '更新内容' }), updNotes);
   const updAction = button('更新', 'filled', install, 'download');
-  const updCard = h('section', { class: 'card', hidden: true }, updTitle, updBody, updNotes, h('div', { class: 'row' }, updAction));
+  const updCard = h('section', { class: 'card', hidden: true }, updTitle, updBody, details, h('div', { class: 'row' }, updAction));
 
   const bootBody = h('p');
-  const bootCard = h('section', { class: 'card', hidden: true }, h('h4', { text: '重启手机后生效' }), bootBody,
+  const bootCard = h('section', { class: 'card', hidden: true }, h('h2', { text: '重启手机后生效' }), bootBody,
     h('div', { class: 'row' }, button('立即重启', 'filled', reboot, 'restart')));
 
   const checkRow = item({ icon: 'update', title: '检查更新', onClick: () => check(true) });
-  const autoRow = switchItem({ icon: 'wait', title: '自动检查更新', sub: `打开${name}管理页时检查（6 小时内不重复）。模块列表里的更新提示由管理器自己检查。`,
+  const autoRow = switchItem({ icon: 'wait', title: '自动检查更新', sub: '打开管理页时检查，6 小时内不重复。安装前由你确认。',
     onChange: (on) => { pref('auto', on ? '1' : '0'); render(); } });
 
   function newer() {
     const m = state.manifest;
-    return m && m.versionCode > state.code && m.version !== state.staged ? m : null;
+    return m && m.versionCode > Math.max(state.code, state.stagedCode) && m.version !== state.staged ? m : null;
   }
 
   function render() {
     const m = newer();
     updCard.hidden = !m;
+    updCard.setAttribute('aria-busy', String(state.installing));
     if (m) {
-      setText(updTitle, `${name} ${m.version} 可以更新`);
-      setText(updBody, state.installing ? '正在下载并校验，然后交给管理器安装…' : `当前 ${state.installed}。下载后校验 sha256，再由 root 管理器安装；重启手机后生效。`);
+      setText(updTitle, `${name} ${state.installed} → ${m.version}`);
+      setText(updBody, state.installing ? '正在下载并校验安装包…' : `${state.source} · ${Math.ceil(m.size / 1024)} KiB · 安装后需重启手机`);
+      details.hidden = !m.notes;
       setText(updNotes, cleanNotes(m.notes));
-      updAction.disabled = state.installing;
+      updAction.disabled = state.installing || state.checking;
       updAction.lastChild.textContent = state.installing ? '正在更新…' : '更新';
     }
     bootCard.hidden = !state.staged;
@@ -340,10 +391,12 @@ export function updates(name, refresh) {
     let sub;
     if (state.checking) sub = '正在检查…';
     else if (state.error) sub = `检查失败：${state.error}`;
-    else if (m) sub = `有新版本 ${m.version}`;
-    else if (state.manifest) sub = `已是最新（${state.installed}）· ${ago(Date.now() - state.checkedAt)}检查`;
+    else if (m) sub = `${state.source} · 有新版本 ${m.version}`;
+    else if (state.staged) sub = `${state.staged} 已安装，等待重启`;
+    else if (state.manifest) sub = `${state.source} · ${state.installed} 已是最新 · ${ago(Date.now() - state.checkedAt)}检查`;
     else sub = `当前 ${state.installed || '—'}`;
     checkRow.sub(sub).disabled(state.checking || state.installing);
+    checkRow.el.setAttribute('aria-busy', String(state.checking));
     autoRow.checked(pref('auto') !== '0');
   }
 
@@ -352,22 +405,30 @@ export function updates(name, refresh) {
     state.checking = true;
     state.error = '';
     render();
-    const r = await ctl('update-check');
-    state.checking = false;
-    const m = parseJson(fromB64(r.kv.manifest));
-    const valid = m && Number.isInteger(m.versionCode) && typeof m.version === 'string'
-      && /^https:\/\//.test(m.zipUrl || '') && /^[0-9a-f]{64}$/.test(m.sha256 || '');
-    if (valid) {
+    try {
+      let m = await cloudManifest().catch(() => null);
+      let source = '阿里云 · 已验签';
+      if (!validRelease(m) || m.versionCode < state.code) {
+        source = 'GitHub';
+        const r = await ctl('update-check');
+        m = parseJson(fromB64(r.kv.manifest));
+        if (!validRelease(m)) throw new Error('两个来源都未能提供有效清单，请稍后重试');
+        if (m.versionCode < state.code) throw new Error('更新源尚未同步当前版本');
+      }
+      state.source = source;
       state.manifest = m;
       state.checkedAt = Date.now();
-      pref('checkedAt', state.checkedAt);
+      // 有新版本时重新打开页面也能看到卡片。只保存检查时间，不把下载参数交给本地存储。
+      pref('checkedAt', newer() ? 0 : state.checkedAt);
       pref('failedAt', 0);
-    } else {
-      state.error = r.kv.error || (m ? '清单不完整' : '读不到更新清单');
+      if (manual && !newer()) snack(state.staged ? '已安装，重启手机后生效' : '已是最新版本');
+    } catch (error) {
+      state.error = error.message || '无法检查更新';
       pref('failedAt', Date.now());
+    } finally {
+      state.checking = false;
+      render();
     }
-    render();
-    if (manual && valid && !newer()) snack(state.staged ? '最新版本已经装好，重启手机后生效' : '已是最新版本');
   }
 
   async function install() {
@@ -380,6 +441,7 @@ export function updates(name, refresh) {
     if (r.kv.ok === '1') {
       snack(`${name} ${m.version} 已安装，重启手机后生效`);
       state.staged = m.version;
+      state.stagedCode = m.versionCode;
       refresh();
     } else {
       snack(r.kv.error || '更新失败');
@@ -401,6 +463,7 @@ export function updates(name, refresh) {
     sync(probe) {
       state.installed = probe.version || '';
       state.code = Number(probe.version_code) || 0;
+      state.stagedCode = Number(probe.update_code) || 0;
       state.staged = probe.update === '1' ? (probe.update_version || '新版本') : '';
       render();
       if (autoChecked || !state.code) return;

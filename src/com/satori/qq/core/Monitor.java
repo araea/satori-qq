@@ -50,7 +50,6 @@ final class Monitor {
 
     private final QqUpgrade upgrade = new QqUpgrade();
     private volatile JSONObject compatCache;
-    private volatile String compatCacheVersion = "";
     private volatile long compatCacheMs;
 
     /** READY 里报出去的账号。换了号就要通知并回收客户端——旧 id 在新账号下会被判成别的登录。 */
@@ -413,16 +412,17 @@ final class Monitor {
     JSONObject compat(boolean force) {
         try {
             String version = qq.qqVersion();
+            long code = qq.qqVersionCode();
             long now = System.currentTimeMillis();
             JSONObject cached = compatCache;
-            if (!force && cached != null && version.equals(compatCacheVersion) && now - compatCacheMs < COMPAT_TTL_MS) {
+            if (!force && cached != null && version.equals(cached.optString("qq_version"))
+                    && code == cached.optLong("qq_version_code") && now - compatCacheMs < COMPAT_TTL_MS) {
                 return cached;
             }
-            JSONObject fresh = Compat.audit(qq.ref, version);
+            JSONObject fresh = Compat.audit(qq.ref, version).put("qq_version_code", code);
             compatCache = fresh;
-            compatCacheVersion = version;
             compatCacheMs = now;
-            upgrade.observe(version, fresh);
+            upgrade.observe(version, code, fresh);
             if (!fresh.optBoolean("ok")) {
                 // 只在坏掉时才吱声：正常时每个探针周期打一行会把日志刷满。
                 L.e("compat: " + fresh.optInt("passed") + "/" + fresh.optInt("total")
@@ -467,6 +467,7 @@ final class Monitor {
                 .put("listening", listening())
                 .put("self_id", identity.selfUin())
                 .put("qq_version", qq.qqVersion())
+                .put("qq_version_code", qq.qqVersionCode())
                 .put("compat", compatSummary())
                 .put("qq_upgrade", upgrade.recent())
                 .put("online_since_epoch_ms", gate.onlineSinceMs())
@@ -544,6 +545,7 @@ final class Monitor {
                 .put("platform", Identity.PLATFORM)
                 .put("adapter", Identity.ADAPTER)
                 .put("qq_version", qqVersion.isEmpty() ? "unknown" : qqVersion)
+                .put("qq_version_code", qq.qqVersionCode())
                 .put("runtime", "Android QQNT/Zygisk (JNI)")
                 .put("manual_self_messages", cfg.manualSelfMessages)
                 .put("manual_self_user_id", inbound.manualSelfUserId(identity.selfUin()))

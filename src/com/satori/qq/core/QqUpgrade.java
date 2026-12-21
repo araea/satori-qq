@@ -31,44 +31,38 @@ final class QqUpgrade {
         this.state = load();
     }
 
-    /** 每次算完自检调一次；版本没变什么也不做（只在首次见到某版本时写盘）。 */
-    synchronized void observe(String version, JSONObject compat) {
+    /** 同名不同构建也算升级。旧记录没有构建号，首次补全时不虚报一次升级。 */
+    synchronized void observe(String version, long code, JSONObject compat) {
         if (version == null || version.isEmpty() || compat == null || compat.has("error")) return;
-        String known = state.optString("version", "");
-        if (version.equals(known)) {
-            // 同一版本的自检结论会变（例如模块修好之后从 190/192 变成 190/190）。
-            // 保留升级时的 from/changed_at，只刷新 compat 结论，healthz 才不会一直挂着旧的 false。
-            JSONArray missingNow = compat.optJSONArray("missing");
-            if (state.optBoolean("compat_ok") != compat.optBoolean("ok")
-                    || state.optInt("compat_passed") != compat.optInt("passed")
-                    || state.optInt("compat_total") != compat.optInt("total")) {
-                try {
-                    state.put("compat_ok", compat.optBoolean("ok"))
-                            .put("compat_passed", compat.optInt("passed"))
-                            .put("compat_total", compat.optInt("total"))
-                            .put("missing", missingNow == null ? new JSONArray() : missingNow);
-                    save(state);
-                } catch (Throwable t) {
-                    L.e("qq-version compat refresh", t);
-                }
-            }
-            return;
-        }
+        JSONObject old = state;
+        String known = old.optString("version", "");
+        long before = old.optLong("code", 0);
+        boolean changed = !version.equals(known) || (code > 0 && before > 0 && code != before);
+        if (!changed && code <= 0) code = before;
         try {
             JSONArray missing = compat.optJSONArray("missing");
+            if (missing == null) missing = new JSONArray();
+            if (!changed && code == before
+                    && old.optBoolean("compat_ok") == compat.optBoolean("ok")
+                    && old.optInt("compat_passed") == compat.optInt("passed")
+                    && old.optInt("compat_total") == compat.optInt("total")
+                    && missing.toString().equals(old.optString("missing"))) return;
+
+            // recent() 可能正读旧快照。构造完整的新快照后再替换，保留首次检测到升级的时间。
             JSONObject next = new JSONObject()
-                    .put("version", version)
-                    .put("previous", known)
-                    .put("changed_at", System.currentTimeMillis())
+                    .put("version", version).put("code", code)
+                    .put("previous", changed ? known : old.optString("previous"))
+                    .put("previous_code", changed ? before : old.optLong("previous_code"))
+                    .put("changed_at", changed ? System.currentTimeMillis() : old.optLong("changed_at"))
                     .put("compat_ok", compat.optBoolean("ok"))
                     .put("compat_passed", compat.optInt("passed"))
                     .put("compat_total", compat.optInt("total"))
-                    .put("missing", missing == null ? new JSONArray() : missing);
-            state = next;
+                    .put("missing", missing);
             save(next);
-            if (!known.isEmpty()) {
-                L.i("QQ 版本 " + known + " → " + version + "，内核接口面 " + compat.optInt("passed") + "/"
-                        + compat.optInt("total") + (compat.optBoolean("ok") ? "，全部对得上" : "，缺 " + missing));
+            state = next;
+            if (changed && !known.isEmpty()) {
+                L.i("QQ 版本 " + known + " (" + before + ") → " + version + " (" + code + ")，内核接口面 "
+                        + compat.optInt("passed") + "/" + compat.optInt("total"));
             }
         } catch (Throwable t) {
             L.e("qq-version record", t);
@@ -83,6 +77,7 @@ final class QqUpgrade {
         try {
             JSONArray missing = s.optJSONArray("missing");
             return new JSONObject().put("from", s.optString("previous")).put("to", s.optString("version"))
+                    .put("from_code", s.optLong("previous_code")).put("to_code", s.optLong("code"))
                     .put("at", s.optLong("changed_at")).put("compat_ok", s.optBoolean("compat_ok"))
                     .put("missing", missing == null ? 0 : missing.length());
         } catch (Exception e) {

@@ -668,14 +668,16 @@ static int FindJniEntrySlot(uintptr_t *words, int kWords, void **out, char *path
  * 的 SSO 回包全丢掉。注册完再验一次那个字是不是变成了自己的函数地址，不是就用原指针原样
  * 注册回去。
  */
-static bool InstallSsoHook(JNIEnv *env, jobject loader) {
-    jclass cpp = LoadClass(env, loader, kSsoClass);
+static bool InstallSsoHook(JNIEnv *env, jobject moduleLoader, jobject qqLoader) {
+    jclass cpp = qqLoader != nullptr ? LoadClass(env, qqLoader, kSsoClass) : nullptr;
+    if (cpp == nullptr) cpp = LoadClass(env, moduleLoader, kSsoClass);
     if (cpp == nullptr) {
         snprintf(g_hook_info, sizeof(g_hook_info), "failed: cannot load %s", kSsoClass);
         NLog("%s", g_hook_info);
         return false;
     }
-    jclass cb = LoadClass(env, loader, kSsoCallbackClass);
+    jclass cb = LoadClass(env, moduleLoader, kSsoCallbackClass);
+    if (cb == nullptr) cb = LoadClass(env, qqLoader, kSsoCallbackClass);
     if (cb == nullptr) {
         snprintf(g_hook_info, sizeof(g_hook_info), "failed: cannot load %s", kSsoCallbackClass);
         NLog("%s", g_hook_info);
@@ -844,10 +846,10 @@ static void SatoriSsoReply(JNIEnv *env, jobject thiz, jlong native_ref, jlong re
     g_in_sso_reply = false;
 }
 
-/** Xp.nativeInstallSsoHook(ClassLoader)：Java 侧在拿到宿主 classloader 后调用一次。 */
-static jboolean NativeInstallSsoHook(JNIEnv *env, jclass, jobject loader) {
+/** Xp.nativeInstallSsoHook(ClassLoader moduleLoader, ClassLoader qqLoader)：幂等。 */
+static jboolean NativeInstallSsoHook(JNIEnv *env, jclass, jobject loader, jobject qqLoader) {
     if (g_orig_sso_reply != nullptr) return JNI_TRUE; // 幂等
-    return InstallSsoHook(env, loader) ? JNI_TRUE : JNI_FALSE;
+    return InstallSsoHook(env, loader, qqLoader) ? JNI_TRUE : JNI_FALSE;
 }
 
 // ---- 引导 ------------------------------------------------------------------------
@@ -872,7 +874,7 @@ static bool StartJava(JNIEnv *env, jobject loader, jobject host, jobject app, co
         return false;
     }
     static const JNINativeMethod kXpMethods[] = {
-        {"nativeInstallSsoHook", "(Ljava/lang/ClassLoader;)Z", reinterpret_cast<void *>(&NativeInstallSsoHook)},
+        {"nativeInstallSsoHook", "(Ljava/lang/ClassLoader;Ljava/lang/ClassLoader;)Z", reinterpret_cast<void *>(&NativeInstallSsoHook)},
         {"nativeSsoHookInfo", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeSsoHookInfo)},
         {"nativeStealthInfo", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeStealthInfo)},
         {"nativeHiddenApiExemptions", "()Ljava/lang/String;", reinterpret_cast<void *>(&NativeHiddenApiExemptions)},

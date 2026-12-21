@@ -7,6 +7,7 @@ import android.os.Build;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
 import com.satori.qq.packet.PacketSvc;
+import com.satori.qq.xp.Xp;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
@@ -23,6 +24,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -231,6 +233,10 @@ public final class QQClient {
     private volatile long runtimeAtMs;
     private volatile Object runtimeCached;
     private volatile Object runtimeAlt;
+    private volatile Object directRuntimeCached;
+    private volatile Object mobileQQCached;
+    private volatile long mobileQQProbedAtMs;
+    private volatile String loaderDiag = "not-probed";
     private static final long RUNTIME_TTL_MS = 1_000L;
     private volatile String qqVersionCached = "";
     private volatile long qqBuild;
@@ -878,29 +884,176 @@ public final class QQClient {
     }
 
     private Object mobileQQ() {
-        try {
-            Object app = ref.callS(MOBILEQQ, "getMobileQQ");
-            if (app != null) return app;
-        } catch (Throwable ignore) {}
-        try {
-            Object app = ref.getStatic(MOBILEQQ, "sMobileQQ");
-            if (app != null) return app;
-        } catch (Throwable ignore) {}
-        // Last resort: unwrap QQ's RFix/Tinker Application proxy chain (delegateApplication /
-        // applicationLike). Only accept an object that really carries the MobileQQ runtime.
-        try {
-            Object app = hostApp;
-            for (int depth = 0; depth < 4 && app != null; depth++) {
-                if (app.getClass().getName().equals(MOBILEQQ) || hasNoArgMethod(app.getClass(), "peekAppRuntime")) {
-                    return app;
+        Object cached = mobileQQCached;
+        if (cached != null) return cached;
+        long now = System.currentTimeMillis();
+        if (now - mobileQQProbedAtMs < 1000L) return null;
+        mobileQQProbedAtMs = now;
+
+        // 1) The current Ref loader first (the fast/normal path).
+        Object found = mobileQQFromLoader(ref.cl);
+        ClassLoader foundLoader = found == null ? null : found.getClass().getClassLoader();
+
+        // 2) RFix/Tinker can keep the live Application/kernel classes in a child loader:
+        // obtain every candidate loader from the Application object graph and retry there.
+        List<Object> graph = appObjectGraph();
+        if (found == null) {
+            for (int i = graph.size() - 1; i >= 0 && found == null; i--) {
+                ClassLoader loader = graph.get(i).getClass().getClassLoader();
+                if (loader == null || loader == ref.cl) continue;
+                Object candidate = mobileQQFromLoader(loader);
+                if (candidate != null) {
+                    found = candidate;
+                    foundLoader = loader;
                 }
-                Object next = ref.getOrNull(app, "delegateApplication");
-                if (next == null) next = ref.getOrNull(app, "applicationLike");
-                if (next == null || next == app) break;
-                app = next;
+            }
+        }
+        if (found == null) {
+            for (ClassLoader loader : extraLoaders()) {
+                if (loader == null || loader == ref.cl) continue;
+                Object candidate = mobileQQFromLoader(loader);
+                if (candidate != null) {
+                    found = candidate;
+                    foundLoader = loader;
+                    break;
+                }
+            }
+        }
+        // 3) Take the delegate object itself if it has MobileQQ's runtime entry point.
+        if (found == null) {
+            for (Object obj : graph) {
+                if (obj == null) continue;
+                if (obj.getClass().getName().equals(MOBILEQQ)
+                        || hasNoArgMethod(obj.getClass(), "peekAppRuntime")) {
+                    found = obj;
+                    foundLoader = obj.getClass().getClassLoader();
+                    break;
+                }
+            }
+        }
+        if (found != null) {
+            if (foundLoader != null) ref.rebind(foundLoader);
+            mobileQQCached = found;
+            loaderDiag = "app=" + found.getClass().getSimpleName() + " loader=" + loaderName(ref.cl)
+                    + " epoch=" + ref.epoch();
+            return found;
+        }
+        // 4) Last resort: the object graph may directly hold an AppRuntime even without MobileQQ.
+        Object runtime = directRuntimeInGraph(graph);
+        if (runtime != null) {
+            directRuntimeCached = runtime;
+            ClassLoader loader = runtime.getClass().getClassLoader();
+            if (loader != null) ref.rebind(loader);
+            loaderDiag = "runtime=" + runtime.getClass().getSimpleName() + " loader=" + loaderName(ref.cl)
+                    + " epoch=" + ref.epoch();
+        } else {
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < graph.size() && i < 8; i++) {
+                if (i > 0) names.append(',');
+                names.append(graph.get(i).getClass().getSimpleName());
+            }
+            loaderDiag = "no-app loader=" + loaderName(ref.cl)
+                    + " graph=" + graph.size() + (names.length() == 0 ? "" : "[" + names + "]")
+                    + " epoch=" + ref.epoch();
+        }
+        return null;
+    }
+
+    private static String loaderName(ClassLoader loader) {
+        return loader == null ? "null" : loader.getClass().getSimpleName();
+    }
+
+    private Object mobileQQFromLoader(ClassLoader loader) {
+        if (loader == null) return null;
+        try {
+            Class<?> cls = Class.forName(MOBILEQQ, false, loader);
+            try {
+                Method m = cls.getDeclaredMethod("getMobileQQ");
+                if (Modifier.isStatic(m.getModifiers())) {
+                    m.setAccessible(true);
+                    Object app = m.invoke(null);
+                    if (app != null) return app;
+                }
+            } catch (Throwable ignore) {}
+            for (String fieldName : new String[]{"sMobileQQ", "mobileQQ"}) {
+                try {
+                    Field f = cls.getDeclaredField(fieldName);
+                    if (!Modifier.isStatic(f.getModifiers())) continue;
+                    f.setAccessible(true);
+                    Object app = f.get(null);
+                    if (app != null) return app;
+                } catch (Throwable ignore) {}
             }
         } catch (Throwable ignore) {}
         return null;
+    }
+
+    private List<ClassLoader> extraLoaders() {
+        List<ClassLoader> out = new ArrayList<>();
+        try { out.add(Xp.host()); } catch (Throwable ignore) {}
+        try {
+            if (hostApp != null) out.add(hostApp.getClassLoader());
+        } catch (Throwable ignore) {}
+        try { out.add(PacketSvc.class.getClassLoader()); } catch (Throwable ignore) {}
+        try { out.add(Thread.currentThread().getContextClassLoader()); } catch (Throwable ignore) {}
+        try { out.addAll(ActivityState.loaders()); } catch (Throwable ignore) {}
+        return out;
+    }
+
+    /** Walk QQ's Application proxy/delegate object graph, bounded and without touching Android internals. */
+    private List<Object> appObjectGraph() {
+        List<Object> out = new ArrayList<>();
+        IdentityHashMap<Object, Boolean> seen = new IdentityHashMap<>();
+        collectAppGraph(hostApp, 0, out, seen);
+        if (hostApp != null) {
+            try { collectAppGraph(hostApp.getApplicationContext(), 0, out, seen); } catch (Throwable ignore) {}
+        }
+        try {
+            for (Application app : ActivityState.applications()) collectAppGraph(app, 0, out, seen);
+        } catch (Throwable ignore) {}
+        return out;
+    }
+
+    private void collectAppGraph(Object obj, int depth, List<Object> out, IdentityHashMap<Object, Boolean> seen) {
+        if (obj == null || depth > 4 || out.size() >= 64 || seen.containsKey(obj)) return;
+        String top = obj.getClass().getName();
+        if (!(top.startsWith("com.tencent.") || top.startsWith("mqq."))) return;
+        seen.put(obj, Boolean.TRUE);
+        out.add(obj);
+        try {
+            for (Class<?> c = obj.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                String cn = c.getName();
+                if (!(cn.startsWith("com.tencent.") || cn.startsWith("mqq."))) continue;
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    if (out.size() >= 64) return;
+                    try {
+                        f.setAccessible(true);
+                        Object v = f.get(obj);
+                        if (v != null && v != obj) collectAppGraph(v, depth + 1, out, seen);
+                    } catch (Throwable ignore) {}
+                }
+            }
+        } catch (Throwable ignore) {}
+    }
+
+    private Object directRuntimeInGraph(List<Object> graph) {
+        Object found = directRuntimeCached;
+        if (found != null) return found;
+        for (Object obj : graph) {
+            if (!isRuntimeObject(obj)) continue;
+            return obj;
+        }
+        return null;
+    }
+
+    private boolean isRuntimeObject(Object obj) {
+        if (obj == null) return false;
+        String name = obj.getClass().getName();
+        if (!(name.startsWith("mqq.app.") || name.startsWith("com.tencent.mobileqq.app.")
+                || name.contains("AppRuntime") || name.contains("QQAppInterface"))) return false;
+        return hasNoArgMethod(obj.getClass(), "getCurrentUin")
+                && (hasNoArgMethod(obj.getClass(), "isLogin") || hasNoArgMethod(obj.getClass(), "getAccount"));
     }
 
     private static boolean hasNoArgMethod(Class<?> type, String name) {
@@ -932,10 +1085,27 @@ public final class QQClient {
             try { peek = ref.call(app, "peekAppRuntime"); } catch (Throwable ignore) {}
             try { field = ref.getOrNull(app, "mAppRuntime"); } catch (Throwable ignore) {}
         }
+        Object direct = directRuntimeCached;
+        if (peek == null && field == null) {
+            List<Object> graph = appObjectGraph();
+            direct = directRuntimeInGraph(graph);
+            if (direct != null) {
+                directRuntimeCached = direct;
+                ClassLoader loader = direct.getClass().getClassLoader();
+                if (loader != null) ref.rebind(loader);
+            }
+        }
+        if (peek == null) peek = direct;
+        else if (direct != null && direct != peek && field == null) field = direct;
         runtimeCached = peek;
         runtimeAlt = field != peek ? field : null;
         runtimeAtMs = now;
         return new Object[]{runtimeCached, runtimeAlt};
+    }
+
+    /** /healthz 用：宿主与模块看到的类加载器现场。 */
+    public String loaderDiag() {
+        return loaderDiag;
     }
 
     public void setListener(Listener l) { this.listener = l; }
@@ -951,7 +1121,9 @@ public final class QQClient {
      * {@link PacketSvc}）。
      */
     public void installHooks() {
-        packetSvc.installHooks();
+        // The SSO hook waits for onSession(): by then mobileQQ()/peekSession() has resolved
+        // the real QQ classloader (RFix/Tinker child loaders on some installs) and QQ's native
+        // library has registered the original JNI entry.
         startSessionPoll();
     }
 
@@ -1207,6 +1379,7 @@ public final class QQClient {
             listenerAttempts = 0;
             runtimeCached = null;
             runtimeAlt = null;
+            directRuntimeCached = null;
             runtimeAtMs = 0;
             invalidateIdentity();
         }

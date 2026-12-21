@@ -358,6 +358,8 @@ function diagnosticRows() {
   let compatTone = 'neutral', noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
   let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral';
   let zygisk = '—', zygiskTone = 'neutral';
+  let loader = hz?.loader ? String(hz.loader) : '—', loaderTone = 'neutral';
+  if (hz?.loader) loaderTone = String(hz.loader).startsWith('app=') ? 'ok' : String(hz.loader).startsWith('no-app') ? 'warn' : 'neutral';
   const si = stageInfo();
   let stageText = '—', stageTone = 'neutral';
   if (si.pid > 0) {
@@ -384,8 +386,10 @@ function diagnosticRows() {
     running = hz.version || '未知';
     if (dd?.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
     const c = hz.compat;
-    compat = !c ? '待检查' : `${c.passed} / ${c.total}${c.passed >= c.total ? '，全部可用' : `，缺 ${c.total - c.passed} 项`}`;
-    compatTone = !c ? 'neutral' : c.passed >= c.total ? 'ok' : 'warn';
+    if (!c) { compat = '待检查'; compatTone = 'neutral'; }
+    else if (c.error) { compat = `自检异常：${String(c.error).slice(0, 120)}`; compatTone = 'error'; }
+    else if (typeof c.passed !== 'number' || typeof c.total !== 'number') { compat = '自检结果不完整'; compatTone = 'warn'; }
+    else { compat = `${c.passed} / ${c.total}${c.passed >= c.total ? '，全部可用' : `，缺 ${c.total - c.passed} 项`}`; compatTone = c.passed >= c.total ? 'ok' : 'warn'; }
     const ni = noticeInfo(hz);
     notice = ni.value; noticeTone = ni.tone;
     const wk = String(hz.wakelock || '');
@@ -428,6 +432,7 @@ function diagnosticRows() {
     { label: '内核会话', value: session, tone: sessionTone },
     { label: '启动阶段', value: stageText, tone: stageTone },
     { label: 'Zygisk 加载', value: zygisk, tone: zygiskTone },
+    { label: '类加载器', value: loader, tone: loaderTone },
     { label: '内核接口', value: compat, tone: compatTone },
     { label: '设置来源', value: source, tone: sourceTone },
     { label: '状态通知', value: notice, tone: noticeTone },
@@ -505,8 +510,8 @@ const guardSwitch = switchItem({ icon: 'shield', title: '保持 QQ 在线', onCh
 const openRow = item({ icon: 'open', title: '打开 QQ', sub: '服务随 QQ 主进程运行', onClick: openQQ });
 const relaunchRow = item({ icon: 'restart', title: '重新启动 QQ', sub: '应用新设置；客户端会短暂断开', onClick: relaunch });
 const killRow = item({ icon: 'power', title: '停止保活并关闭 QQ', sub: '之后不会自动拉起，直到重新开启守护', onClick: stopQQ, danger: true });
-const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '启动阶段', 'Zygisk 加载', '内核接口',
-  '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'].map((label) => ({ label }));
+const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '启动阶段', 'Zygisk 加载', '类加载器',
+  '内核接口', '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'].map((label) => ({ label }));
 const diag = dataList(DIAG);
 const kernelLog = h('pre', { class: 'diag-log', hidden: true, 'aria-label': '最近模块日志' });
 const up = updates('知弦', () => refresh());

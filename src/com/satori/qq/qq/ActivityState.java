@@ -3,8 +3,10 @@ package com.satori.qq.qq;
 import android.app.Activity;
 import android.app.Application;
 import android.os.Bundle;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -24,6 +26,10 @@ public final class ActivityState {
     private static final Set<Activity> RESUMED =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Set<Application> INSTALLED =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final Set<Application> APPLICATIONS =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final Set<ClassLoader> LOADERS =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private static volatile boolean seenResume;
     private static volatile String topClass = "";
@@ -62,6 +68,33 @@ public final class ActivityState {
         return seenResume;
     }
 
+    /** Remember the Application / loader that actually owns QQ activities (RFix/Tinker child loaders). */
+    public static void noteApplication(Application app) {
+        if (app == null) return;
+        synchronized (LOCK) {
+            APPLICATIONS.add(app);
+            ClassLoader loader = app.getClass().getClassLoader();
+            if (loader != null) LOADERS.add(loader);
+        }
+    }
+
+    public static List<Application> applications() {
+        synchronized (LOCK) {
+            return new ArrayList<>(APPLICATIONS);
+        }
+    }
+
+    public static void noteLoader(ClassLoader loader) {
+        if (loader == null) return;
+        synchronized (LOCK) { LOADERS.add(loader); }
+    }
+
+    public static List<ClassLoader> loaders() {
+        synchronized (LOCK) {
+            return new ArrayList<>(LOADERS);
+        }
+    }
+
     /** True only while a LoginActivity is actually resumed in the foreground. */
     public static boolean loginVisible() {
         synchronized (LOCK) {
@@ -90,16 +123,27 @@ public final class ActivityState {
     }
 
     private static final class Callbacks implements Application.ActivityLifecycleCallbacks {
-        @Override public void onActivityCreated(Activity activity, Bundle state) {}
-        @Override public void onActivityStarted(Activity activity) {}
+        @Override public void onActivityCreated(Activity activity, Bundle state) {
+            note(activity);
+        }
+        @Override public void onActivityStarted(Activity activity) {
+            note(activity);
+        }
         @Override public void onActivityResumed(Activity activity) {
             try {
+                note(activity);
                 synchronized (LOCK) {
                     RESUMED.add(activity);
                     seenResume = true;
                     topClass = activity.getClass().getName();
                     updatedAtMs = System.currentTimeMillis();
                 }
+            } catch (Throwable ignore) {}
+        }
+        private void note(Activity activity) {
+            try {
+                noteLoader(activity.getClass().getClassLoader());
+                noteApplication(activity.getApplication());
             } catch (Throwable ignore) {}
         }
         @Override public void onActivityPaused(Activity activity) {

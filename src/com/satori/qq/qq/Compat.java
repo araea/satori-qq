@@ -433,43 +433,49 @@ public final class Compat {
 
     /** 只按名字查方法（-1 参数个数那条用）。 */
     static boolean hasMethodNamed(Class<?> cls, String name) {
-        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (m.getName().equals(name)) return true;
-            }
-            for (Class<?> itf : c.getInterfaces()) {
-                for (Method m : itf.getDeclaredMethods()) {
+        try {
+            for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
                     if (m.getName().equals(name)) return true;
                 }
+                for (Class<?> itf : c.getInterfaces()) {
+                    for (Method m : itf.getDeclaredMethods()) {
+                        if (m.getName().equals(name)) return true;
+                    }
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 
     /** 方法存在性：按名字与参数个数匹配，不比对具体类型（QQ 用 long/ArrayList 等基本形状）。 */
     static boolean hasMethod(Class<?> cls, String name, int argc) {
-        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (m.getName().equals(name) && m.getParameterTypes().length == argc) return true;
-            }
-            for (Class<?> itf : c.getInterfaces()) {
-                for (Method m : itf.getDeclaredMethods()) {
+        try {
+            for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
                     if (m.getName().equals(name) && m.getParameterTypes().length == argc) return true;
                 }
+                for (Class<?> itf : c.getInterfaces()) {
+                    for (Method m : itf.getDeclaredMethods()) {
+                        if (m.getName().equals(name) && m.getParameterTypes().length == argc) return true;
+                    }
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 
     static boolean hasField(Class<?> cls, String name) {
-        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
-            try {
-                c.getDeclaredField(name);
-                return true;
-            } catch (NoSuchFieldException ignore) {
-                // 继续往父类找
+        try {
+            for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+                try {
+                    c.getDeclaredField(name);
+                    return true;
+                } catch (NoSuchFieldException ignore) {
+                    // 继续往父类找
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 
@@ -479,23 +485,27 @@ public final class Compat {
      * 模块只依赖前两个（code、msg）与紧跟的那个载荷。
      */
     static boolean hasCallback(Class<?> cls, int argc, boolean atLeast) {
-        for (Method m : cls.getDeclaredMethods()) {
-            if (!m.getName().startsWith("on")) continue;
-            int n = m.getParameterTypes().length;
-            if (atLeast ? n >= argc : n == argc) return true;
-        }
+        try {
+            for (Method m : cls.getDeclaredMethods()) {
+                if (!m.getName().startsWith("on")) continue;
+                int n = m.getParameterTypes().length;
+                if (atLeast ? n >= argc : n == argc) return true;
+            }
+        } catch (Throwable ignore) {}
         return false;
     }
 
     /** getPskey 的回调接口混淆名每版重排；动态代理只认「某个 on* 方法收一个参数」。 */
     private static boolean pskeyCallbackShape(Class<?> manager) {
-        for (Method m : manager.getMethods()) {
-            if (!"getPskey".equals(m.getName()) || m.getParameterCount() != 2
-                    || m.getParameterTypes()[0] != String[].class) continue;
-            for (Method cb : m.getParameterTypes()[1].getMethods()) {
-                if (cb.getName().startsWith("on") && cb.getParameterCount() == 1) return true;
+        try {
+            for (Method m : manager.getMethods()) {
+                if (!"getPskey".equals(m.getName()) || m.getParameterCount() != 2
+                        || m.getParameterTypes()[0] != String[].class) continue;
+                for (Method cb : m.getParameterTypes()[1].getMethods()) {
+                    if (cb.getName().startsWith("on") && cb.getParameterCount() == 1) return true;
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 

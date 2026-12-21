@@ -4,14 +4,35 @@ import com.satori.qq.xp.Reflect;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Thin reflection facade bound to QQ's ClassLoader (all QQ classes are obfuscated / off-classpath). */
 public final class Ref {
     /** Class.forName 每次都走宿主 ClassLoader，热路径上同一个名字会被问成千上万次。 */
     private final ConcurrentHashMap<String, Class<?>> classes = new ConcurrentHashMap<>();
 
-    public final ClassLoader cl;
+    public volatile ClassLoader cl;
+    private final AtomicLong epoch = new AtomicLong();
+
     public Ref(ClassLoader cl) { this.cl = cl; }
+
+    /**
+     * Switch to the classloader that actually owns QQ's live Application classes.
+     * RFix/Tinker can load the real MobileQQ and kernel classes in a child loader; looking
+     * them up through the base APK loader yields a second set of classes with empty statics.
+     * Cached classes are dropped so every caller of this shared Ref follows the switch.
+     */
+    public synchronized boolean rebind(ClassLoader loader) {
+        if (loader == null || loader == cl) return false;
+        cl = loader;
+        classes.clear();
+        epoch.incrementAndGet();
+        return true;
+    }
+
+    public long epoch() {
+        return epoch.get();
+    }
 
     public Class<?> cls(String name) {
         Class<?> cached = classes.get(name);

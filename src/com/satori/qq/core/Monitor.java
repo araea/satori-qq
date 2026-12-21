@@ -50,6 +50,7 @@ final class Monitor {
     private final QqUpgrade upgrade = new QqUpgrade();
     private volatile JSONObject compatCache;
     private volatile long compatCacheMs;
+    private volatile long compatCacheEpoch = -1;
 
     /** READY 里报出去的账号。换了号就要通知并回收客户端——旧 id 在新账号下会被判成别的登录。 */
     private long advertisedUin;
@@ -467,14 +468,17 @@ final class Monitor {
             String version = qq.qqVersion();
             long code = qq.qqVersionCode();
             long now = System.currentTimeMillis();
+            long epoch = qq.ref.epoch();
             JSONObject cached = compatCache;
-            if (!force && cached != null && version.equals(cached.optString("qq_version"))
+            if (!force && cached != null && epoch == compatCacheEpoch
+                    && version.equals(cached.optString("qq_version"))
                     && code == cached.optLong("qq_version_code") && now - compatCacheMs < COMPAT_TTL_MS) {
                 return cached;
             }
             JSONObject fresh = Compat.audit(qq.ref, version).put("qq_version_code", code);
             compatCache = fresh;
             compatCacheMs = now;
+            compatCacheEpoch = epoch;
             upgrade.observe(version, code, fresh);
             if (!fresh.optBoolean("ok")) {
                 // 只在坏掉时才吱声：正常时每个探针周期打一行会把日志刷满。
@@ -545,7 +549,8 @@ final class Monitor {
                         .put("failures", PacketSvc.ssoFailures())
                         .put("session_errors", PacketSvc.ssoSessionErrors())
                         .put("log", new JSONArray(PacketSvc.ssoLog())))
-                .put("session", qq.sessionDiag());
+                .put("session", qq.sessionDiag())
+                .put("loader", qq.loaderDiag());
     }
 
     private String noticeDiag() {

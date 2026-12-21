@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import com.satori.qq.L;
+import com.satori.qq.qq.ActivityState;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -509,16 +510,27 @@ public final class StatusNotice {
 
     /** QQ's own Activity callbacks: the only public signal that the host came to the front. */
     private final class Foreground implements Application.ActivityLifecycleCallbacks {
-        @Override public void onActivityCreated(Activity activity, Bundle state) {}
-        @Override public void onActivityStarted(Activity activity) {}
+        @Override public void onActivityCreated(Activity activity, Bundle state) {
+            noteOwner(activity);
+        }
+        @Override public void onActivityStarted(Activity activity) {
+            noteOwner(activity);
+        }
         @Override public void onActivityResumed(Activity activity) {
             try {
+                noteOwner(activity);
                 resumed.add(activity);
                 updateForeground();
                 reassertSoon();
             } catch (Throwable t) {
                 L.e("notice resume", t);
             }
+        }
+        private void noteOwner(Activity activity) {
+            try {
+                ActivityState.noteLoader(activity.getClass().getClassLoader());
+                ActivityState.noteApplication(activity.getApplication());
+            } catch (Throwable ignore) {}
         }
         @Override public void onActivityPaused(Activity activity) {
             try {

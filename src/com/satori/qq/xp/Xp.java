@@ -48,13 +48,14 @@ public final class Xp {
      * 把 QQNT 的 {@code IQQNTWrapperSession$CppProxy.native_onSendSSOReply} 换成模块自己的实现，
      * 之后每条 SSO 回包都会先交给 {@code PacketSvc.onNativeSsoReply}。幂等。
      *
-     * @param loader 模块自己的 classloader（{@code PacketSvc.class.getClassLoader()}）。它的父
-     *               加载器是宿主的，所以 QQ 的类和模块的类都能查到；别传 {@link #host()}，那样查
-     *               不到模块自己的类。
+     * @param loader 模块自己的 classloader（{@code PacketSvc.class.getClassLoader()}），用来找
+     *               模块自己的回调类。
+     * @param qqLoader QQ 真正的 classloader（{@code Ref.cl}）；RFix/Tinker 机型上它可能是子加载器，
+     *                 必须用它与运行时同一份 {@code IQQNTWrapperSession$CppProxy} 才能换上原生入口。
      * @return 装上返回 true；QQ 那边接口变了/取不到原函数指针时返回 false（裸 SSO 相关的功能
      *         —— 合并转发、部分群管理 —— 会报不可用，其余照常）。
      */
-    public static native boolean nativeInstallSsoHook(ClassLoader loader);
+    public static native boolean nativeInstallSsoHook(ClassLoader loader, ClassLoader qqLoader);
 
     /**
      * native 侧对这次 SSO 回包替换的说明：装上了会写 {@code installed slot=N orig=... in xxx.so}，

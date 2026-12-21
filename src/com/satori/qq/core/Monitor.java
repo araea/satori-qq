@@ -356,6 +356,8 @@ final class Monitor {
         Context ready = qq.appContext();
         // 会话可能比 Application 早到：补挂一次 Keepalive（install 幂等）。
         if (contextReady(ready)) Keepalive.install(ready);
+        // QQ 的 RFix 代理会被真身替换；拿到真实 Application 后补挂一次生命周期回调。
+        qq.installActivityState();
         // 唤醒锁不依赖通知是否可见：模块开启、服务在跑，就自动持有；关闭时 enterStandby 释放。
         try {
             WakeLockCtl wake = wakeLock();

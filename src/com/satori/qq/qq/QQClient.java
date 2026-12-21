@@ -855,14 +855,26 @@ public final class QQClient {
         this.hostApp = hostApp;
         this.packetSvc = new PacketSvc(this);
         this.extraSvc = new ExtraSvc(this);
-        if (hostApp != null) ActivityState.install(hostApp);
     }
 
-    /** 宿主 Application（native 引导时直接交到 Java 手上）；取不到时再退回 MobileQQ 静态入口。 */
+    /** 装上 Activity 生命周期跟踪：优先用真实的 MobileQQ Application，取不到再用宿主代理。 */
+    public void installActivityState() {
+        Context ctx = appContext();
+        if (ctx instanceof Application application) ActivityState.install(application);
+    }
+
+    /**
+     * 通知、通知设置与包信息用的 Context。
+     *
+     * <p>QQ 的 Application 是 RFix 代理（{@code QFixApplicationImplProxy}）：它只委托
+     * Context/Application 方法，没有 {@code peekAppRuntime} 之类的 MobileQQ 成员。
+     * 所以运行时与账号探测必须先拿 {@code MobileQQ.getMobileQQ()} 的真身，只有它暂时
+     * 取不到时才退回 native 交过来的代理 Application。
+     */
     public Context appContext() {
-        if (hostApp != null) return hostApp;
         Object app = mobileQQ();
-        return app instanceof Context context ? context : null;
+        if (app instanceof Context context) return context;
+        return hostApp;
     }
 
     private Object mobileQQ() {
@@ -874,12 +886,34 @@ public final class QQClient {
             Object app = ref.getStatic(MOBILEQQ, "sMobileQQ");
             if (app != null) return app;
         } catch (Throwable ignore) {}
+        // Last resort: unwrap QQ's RFix/Tinker Application proxy chain (delegateApplication /
+        // applicationLike). Only accept an object that really carries the MobileQQ runtime.
+        Object app = hostApp;
+        for (int depth = 0; depth < 4 && app != null; depth++) {
+            if (app.getClass().getName().equals(MOBILEQQ) || hasNoArgMethod(app.getClass(), "peekAppRuntime")) {
+                return app;
+            }
+            Object next = ref.getOrNull(app, "delegateApplication");
+            if (next == null) next = ref.getOrNull(app, "applicationLike");
+            if (next == null || next == app) break;
+            app = next;
+        }
         return null;
     }
 
+    private static boolean hasNoArgMethod(Class<?> type, String name) {
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 0 && m.getName().equals(name)) return true;
+            }
+        }
+        return false;
+    }
+
     private Object appObject() {
-        if (hostApp != null) return hostApp;
-        return mobileQQ();
+        Object app = mobileQQ();
+        if (app != null) return app;
+        return hostApp;
     }
 
     private Object[] collectRuntimes() {
@@ -1653,7 +1687,9 @@ public final class QQClient {
      */
     private boolean loginActivityVisible() {
         if (ActivityState.loginVisible()) return true;
-        if (ActivityState.registered()) return false;
+        // No resume has ever been observed yet (registration failed or we are still very
+        // early in process start): fall back to MobileQQ.getResumeActivity().
+        if (ActivityState.registered() && ActivityState.seenResume()) return false;
         Object app = appObject();
         if (app == null) return false;
         try {

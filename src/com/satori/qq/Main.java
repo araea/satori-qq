@@ -3,7 +3,6 @@ package com.satori.qq;
 import android.app.Application;
 import com.satori.qq.core.MsgStore;
 import com.satori.qq.core.SatoriHub;
-import com.satori.qq.qq.ActivityState;
 import com.satori.qq.qq.EnvProbe;
 import com.satori.qq.qq.Keepalive;
 import com.satori.qq.qq.QQClient;
@@ -54,11 +53,11 @@ public final class Main {
             }
 
             EnvProbe.hold(host);
-            ActivityState.install(app);
             Keepalive.setEnabled(cfg.enabled);
             L.i("bridge loading in process " + process);
             MsgStore store = new MsgStore();
             QQClient qq = new QQClient(host, true, app);
+            qq.installActivityState();
             SatoriHub hub = new SatoriHub(cfg, qq, store);
             hub.start();
             qq.installHooks();

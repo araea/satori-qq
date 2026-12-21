@@ -23,19 +23,28 @@ public final class ActivityState {
     private static final Object LOCK = new Object();
     private static final Set<Activity> RESUMED =
             Collections.newSetFromMap(new IdentityHashMap<>());
-    private static volatile boolean registered;
+    private static final Set<Application> INSTALLED =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    private static volatile boolean seenResume;
     private static volatile String topClass = "";
     private static volatile long updatedAtMs;
 
     private ActivityState() {}
 
+    /**
+     * Register once per Application instance. QQ's RFix proxy and the real MobileQQ
+     * Application can both be handed in at different times; registering the same callbacks
+     * on the real one later is cheap (the resumed set deduplicates by Activity identity),
+     * while installing only on the early proxy would miss lifecycle events if RFix swaps
+     * the Application in ActivityThread.
+     */
     public static void install(Application app) {
-        if (app == null || registered) return;
+        if (app == null) return;
         synchronized (LOCK) {
-            if (registered) return;
+            if (INSTALLED.contains(app)) return;
             try {
                 app.registerActivityLifecycleCallbacks(new Callbacks());
-                registered = true;
+                INSTALLED.add(app);
             } catch (Throwable ignore) {
                 // Some wrapped contexts reject the callback registration; the fallback probe
                 // (MobileQQ.getResumeActivity) still answers the same question.
@@ -44,7 +53,13 @@ public final class ActivityState {
     }
 
     public static boolean registered() {
-        return registered;
+        synchronized (LOCK) {
+            return !INSTALLED.isEmpty();
+        }
+    }
+
+    public static boolean seenResume() {
+        return seenResume;
     }
 
     /** True only while a LoginActivity is actually resumed in the foreground. */
@@ -80,6 +95,7 @@ public final class ActivityState {
         @Override public void onActivityResumed(Activity activity) {
             synchronized (LOCK) {
                 RESUMED.add(activity);
+                seenResume = true;
                 topClass = activity.getClass().getName();
                 updatedAtMs = System.currentTimeMillis();
             }

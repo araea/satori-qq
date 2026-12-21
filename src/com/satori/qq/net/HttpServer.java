@@ -169,6 +169,7 @@ public final class HttpServer {
     private final Handler handler;
     private volatile ServerSocket server;
     private volatile boolean running;
+    private volatile String lastError = "";
     /** Set by {@link #stop()}; the accept loop must not start another listener afterwards. */
     private volatile boolean stopped = true;
     private final Set<WsConn> conns = new CopyOnWriteArraySet<>();
@@ -211,6 +212,11 @@ public final class HttpServer {
 
     public int connectionCount() { return conns.size(); }
 
+    /** 最近一次绑定/accept 失败的原因；绑定成功时清空。给启动阶段诊断用。 */
+    public String lastError() {
+        return lastError;
+    }
+
     /** True while the accept loop holds an open, bound socket on the Satori port. */
     public boolean isListening() {
         ServerSocket s = server;
@@ -229,6 +235,7 @@ public final class HttpServer {
                 server.setReuseAddress(true);
                 server.bind(new InetSocketAddress(cfg.host, cfg.port));
                 running = true;
+                lastError = "";
                 L.i("Satori server listening on " + cfg.host + ":" + cfg.port);
                 while (running) {
                     Socket s = server.accept();
@@ -244,6 +251,8 @@ public final class HttpServer {
                 }
             } catch (Throwable e) {
                 if (stopped) return;
+                lastError = e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : ": " + e.getMessage());
                 L.e("accept loop error, retry in 3s", e);
                 try { if (server != null) server.close(); } catch (Throwable ignore) {}
                 try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }

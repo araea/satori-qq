@@ -15,13 +15,23 @@ const SWITCHES = [
 
 // ---------------------------------------------------------------- 一次检查
 
-const S = { checked: false, d: null, config: null, configBad: false, health: null, healthPort: 0, guard: null, relaunching: false };
+const S = { checked: false, bridge: true, d: null, config: null, configBad: false, health: null, healthPort: 0, guard: null,
+  relaunching: false, zygisk: '', so: true, kernelLog: '', stage: '' };
 
 function readProbe(r) {
   const p = r.kv;
   S.checked = true;
+  S.bridge = r.bridge;
   if (!r.bridge || p.version === undefined) {
     S.d = null;
+    S.config = null;
+    S.configBad = false;
+    S.health = null;
+    S.guard = null;
+    S.zygisk = '';
+    S.so = true;
+    S.kernelLog = '';
+    S.stage = '';
     return p;
   }
   S.d = {
@@ -35,6 +45,10 @@ function readProbe(r) {
   S.health = parseJson(fromB64(p.health));
   S.healthPort = Number(p.health_port) || 0;
   S.guard = parseJson(fromB64(p.guard));
+  S.zygisk = p.zygisk || '';
+  S.so = p.so !== '0';
+  S.kernelLog = fromB64(p.kernel_log) || '';
+  S.stage = fromB64(p.stage) || '';
   return p;
 }
 
@@ -45,16 +59,34 @@ const detail = () => S.health?.online_detail || {};
 const qqCode = () => Number(S.health?.qq_version_code || S.d?.qqCode) || 0;
 const qqMismatch = () => qqCode() > 0 && qqCode() !== SUPPORTED_QQ_CODE;
 
+function stageInfo() {
+  const text = S.stage || '';
+  const pid = Number((/pid=(\d+)/.exec(text) || [])[1]) || 0;
+  const step = ((/step=([^\n]+)/.exec(text) || [])[1] || '').trim();
+  return { pid, step, same: pid > 0 && pid === S.d?.pid };
+}
+
 function state() {
   if (!S.checked) return 'checking';
   const d = S.d;
-  if (!d) return 'no-root';
+  if (!d) return S.bridge ? 'probe-failed' : 'no-root';
   if (!d.module) return d.updatePending ? 'module-pending' : 'no-module';
   if (d.disabled || d.removing) return 'module-off';
   if (!d.enabled) return 'disabled';
+  if (S.configBad) return 'config-bad';
   if (S.relaunching) return 'relaunching';
   const hz = S.health;
-  if (!hz) return d.installed ? (d.pid ? (d.frozen ? 'frozen' : 'unreachable') : 'stopped') : 'no-qq';
+  if (!hz) {
+    if (!S.so) return 'module-broken';
+    const si = stageInfo();
+    if (si.same) {
+      if (si.step === 'disabled') return 'disabled';
+      if (si.step === 'config-invalid') return 'config-bad';
+      if (/^(failed|bootstrap-error|start-error):/.test(si.step)) return 'start-failed';
+    }
+    if (S.zygisk === 'missing' || !si.same) return 'not-injected';
+    return d.installed ? (d.pid ? (d.frozen ? 'frozen' : 'unreachable') : 'stopped') : 'no-qq';
+  }
   if (hz.config_status === 'module-invalid') return 'config-bad';
   if (!hz.listening) return 'not-listening';
   if (!hz.online) {
@@ -139,6 +171,7 @@ function heroLine() {
   switch (state()) {
     case 'checking': return { tone: 'neutral', title: '正在检查', detail: '正在连接 QQ 里的知弦服务…' };
     case 'no-root': return { tone: 'error', title: '需要在 root 管理器里打开', detail: '这个页面通过 KernelSU / APatch 的模块网页界面执行 root 命令；在模块列表里点知弦打开它。' };
+    case 'probe-failed': return { tone: 'error', title: '读取模块状态失败', detail: 'root 命令已经执行，但没有读到模块信息。重新打开管理页；若仍失败，检查模块目录 /data/adb/modules/satori_qq 是否完整。' };
     case 'module-pending': return { tone: 'warning', title: '重启手机后启用', detail: '知弦模块已经刷入，重启手机后生效。' };
     case 'no-module': return { tone: 'error', title: '没有安装知弦模块', detail: '用 KernelSU 或 Magisk 刷入 SatoriQQ-module.zip，然后重启手机。模块依赖 Zygisk。' };
     case 'module-off': return S.d.removing
@@ -149,12 +182,57 @@ function heroLine() {
     case 'no-qq': return { tone: 'error', title: '没有安装 QQ', detail: '知弦运行在 QQ 里，请先安装 QQ。' };
     case 'stopped': return { tone: 'warning', title: 'QQ 没有在运行', detail: '知弦服务随 QQ 启动。打开 QQ 后服务随之恢复。', actions: [open] };
     case 'frozen': return { tone: 'warning', title: 'QQ 被系统冻结了', detail: 'QQ 退到后台后被系统冻结，服务随之暂停。开启常驻守护后，看守会在冻结时立即解冻。', actions: [open] };
-    case 'unreachable': return {
-      tone: 'error', title: '未连接',
-      detail: S.d.updatePending ? '模块更新已经刷入但还没生效。重启手机后再试。' : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；若重启 QQ 仍未恢复，请检查 Zygisk Next 是否已启用应用模块。',
-      actions: [restart, copyDiagAction],
+    case 'module-broken': return {
+      tone: 'error', title: '模块文件缺失',
+      detail: '模块目录里的 zygisk/arm64-v8a.so 不见了或无法读取。重新刷入完整的 SatoriQQ-module.zip，然后重启手机。',
+      actions: [copyDiagAction],
     };
-    case 'config-bad': return { tone: 'error', title: '设置文件无效', detail: '模块目录里的 config.json 读不出来，服务保持关闭。在下面的设置里重新保存一次，再重新启动 QQ。', actions: [restart] };
+    case 'not-injected': {
+      const si = stageInfo();
+      return {
+        tone: 'error', title: '模块未被加载',
+        detail: S.zygisk === 'missing'
+          ? 'QQ 在运行，但 Zygisk Next 的已加载列表里没有知弦。请确认 Zygisk Next 已安装并启用、模块作用域包含 QQ、知弦模块处于启用状态，然后重启手机。'
+          : si.pid > 0 && !si.same
+            ? `Zygisk 已预载知弦，但当前 QQ 进程（${S.d?.pid || '?'}）里没有模块启动记录，上一次记录来自进程 ${si.pid}（${si.step || '未知阶段'}）。请重新启动 QQ；若仍无效，重启手机后再试。`
+            : 'QQ 在运行，但当前进程里没有知弦的启动记录。请确认 Zygisk Next 已启用应用模块、知弦模块处于启用状态，然后重启手机。',
+        actions: [restart, copyDiagAction],
+      };
+    }
+    case 'start-failed': {
+      const step = stageInfo().step;
+      return {
+        tone: 'error', title: '服务启动失败',
+        detail: `知弦已注入 QQ，但桥接在启动阶段报错（${step.replace(/^(failed|bootstrap-error|start-error):/, '')}）。重新启动 QQ 后再试；若反复出现，请复制诊断报告反馈。`,
+        actions: [restart, copyDiagAction],
+      };
+    }
+    case 'unreachable': {
+      const si = stageInfo();
+      let detail;
+      if (S.d.updatePending) detail = '模块更新已经刷入但还没生效。重启手机后再试。';
+      else if (si.same && si.step.startsWith('running')) {
+        detail = `知弦报告正在运行，但本机端口 ${port()} 的健康检查没有响应。可能连接设置里的主机 / 端口与实际监听不一致，检查设置后重新启动 QQ。`;
+      } else if (si.same && si.step.startsWith('listen-error:')) {
+        detail = `知弦已加载，但端口 ${port()} 绑定失败：${si.step.slice('listen-error:'.length).slice(0, 140)}。端口可能被其他应用占用，换一个端口并重新启动 QQ。`;
+      } else if (si.same && si.step.startsWith('not-listening')) {
+        detail = `知弦已加载，但本机端口 ${port()} 还没有开始监听。端口可能被占用或状态循环未启动；重新启动 QQ，若仍无效请复制诊断报告反馈。`;
+      } else if (si.same && si.step === 'boot') {
+        detail = '知弦已注入 QQ，但桥接初始化中途停住（配置或运行环境异常）。请复制诊断报告反馈。';
+      } else if (si.same && si.step === 'started') {
+        detail = '知弦桥接已启动，但本机端口还没有就绪。重新启动 QQ；若仍无效请复制诊断报告反馈。';
+      } else {
+        detail = S.zygisk === 'loaded'
+          ? 'Zygisk 已经加载知弦，但 QQ 里的本机端口没有响应。可能是启动时桥接报错或端口被占用；先重新启动 QQ，若仍无效请复制诊断报告反馈。'
+          : 'QQ 在运行，但没有连上里面的知弦服务。刚刷入模块时需要重启手机；若重启 QQ 仍未恢复，请检查 Zygisk Next 是否已启用应用模块。';
+      }
+      return { tone: 'error', title: '未连接', detail, actions: [restart, copyDiagAction] };
+    }
+    case 'config-bad': return {
+      tone: 'error', title: '设置文件无效',
+      detail: '模块目录里的 config.json 读不出来，服务保持关闭。在下面的设置里重新保存一次，再重新启动 QQ。',
+      actions: [{ label: '前往设置', run: () => jumpTo('connection'), icon: 'settings' }, restart],
+    };
     case 'not-listening': return { tone: 'warning', title: '服务端口未就绪', detail: `模块已经加载，但本机端口 ${S.healthPort || port()} 还没有就绪。重新启动 QQ 通常可以恢复。`, actions: [restart, copyDiagAction] };
     case 'bridge-wait': return {
       tone: 'error', title: '内核通道未就绪',
@@ -189,11 +267,15 @@ function chainItems() {
   const hz = S.health;
   const st = state();
   const od = detail();
-  if (!hz || ['disabled', 'checking', 'no-module', 'module-pending', 'module-off', 'no-root', 'relaunching', 'config-bad'].includes(st)) {
-    const values = st === 'disabled' || st === 'module-off' ? ['—', '模块未运行', '—']
+  if (!hz || ['disabled', 'checking', 'no-module', 'module-pending', 'module-off', 'no-root', 'probe-failed', 'relaunching', 'config-bad', 'not-injected', 'module-broken', 'start-failed', 'unreachable', 'stopped', 'frozen'].includes(st)) {
+    const off = st === 'disabled' || st === 'module-off';
+    const bad = st === 'not-injected' || st === 'module-broken' || st === 'start-failed' || st === 'config-bad';
+    const values = off ? ['—', '模块未运行', '—']
+      : bad ? ['—', '未启动', '—']
       : st === 'checking' || st === 'relaunching' ? ['检查中', '检查中', '检查中']
-      : ['—', '随 QQ 启动', '—'];
-    const tones = ['info', st === 'disabled' || st === 'module-off' ? 'wait' : 'info', 'info'];
+      : st === 'stopped' || st === 'frozen' ? ['—', '随 QQ 启动', '—']
+      : ['未知', '未连接', '未知'];
+    const tones = ['info', off || bad ? 'wait' : st === 'unreachable' ? 'fail' : 'info', 'info'];
     return ['QQ 账号', '本机服务', 'Satori 客户端'].map((title, i) => ({ tone: tones[i], title, sub: values[i] }));
   }
   const p = S.healthPort || port();
@@ -275,6 +357,29 @@ function diagnosticRows() {
   let running = '未连接', compat = '—', notice, wake = '—', failures = '—', sessionErrors = '—';
   let compatTone = 'neutral', noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
   let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral';
+  let zygisk = '—', zygiskTone = 'neutral';
+  const si = stageInfo();
+  let stageText = '—', stageTone = 'neutral';
+  if (si.pid > 0) {
+    stageText = `${si.same ? '' : `上次进程 ${si.pid} · `}${si.step || '未知阶段'}`;
+    stageTone = si.same ? (hz ? 'ok' : 'warn') : 'neutral';
+  } else {
+    stageText = '无记录';
+    stageTone = S.zygisk === 'missing' ? 'error' : 'neutral';
+  }
+  if (hz) {
+    zygisk = '已加载（服务运行中）'; zygiskTone = 'ok';
+  } else if (!S.so) {
+    zygisk = '模块原生库缺失'; zygiskTone = 'error';
+  } else if (S.zygisk === 'loaded') {
+    zygisk = '已加载（Zygisk Next）'; zygiskTone = 'ok';
+  } else if (S.zygisk === 'missing') {
+    zygisk = '未加载（Zygisk Next）'; zygiskTone = 'error';
+  } else if (S.zygisk) {
+    zygisk = S.zygisk; zygiskTone = 'neutral';
+  } else if (S.so) {
+    zygisk = '状态未知（非 Zygisk Next 或未提供列表）'; zygiskTone = 'neutral';
+  }
   if (hz) {
     running = hz.version || '未知';
     if (dd?.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
@@ -321,6 +426,8 @@ function diagnosticRows() {
     { label: 'QQ 版本', value: client, tone: versionTone },
     { label: '在线判定', value: online, tone: onlineTone },
     { label: '内核会话', value: session, tone: sessionTone },
+    { label: '启动阶段', value: stageText, tone: stageTone },
+    { label: 'Zygisk 加载', value: zygisk, tone: zygiskTone },
     { label: '内核接口', value: compat, tone: compatTone },
     { label: '设置来源', value: source, tone: sourceTone },
     { label: '状态通知', value: notice, tone: noticeTone },
@@ -336,6 +443,10 @@ function report() {
   const info = heroLine();
   const lines = ['知弦 · 诊断报告', `检查时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `结论：${info.title}`];
   diagnosticRows().forEach((row) => lines.push(`${row.label}：${row.value}`));
+  if (S.kernelLog && !S.health) {
+    lines.push('最近模块日志：');
+    lines.push(S.kernelLog.split('\n').slice(-16).join('\n'));
+  }
   lines.push('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。');
   return lines.join('\n');
 }
@@ -394,9 +505,10 @@ const guardSwitch = switchItem({ icon: 'shield', title: '保持 QQ 在线', onCh
 const openRow = item({ icon: 'open', title: '打开 QQ', sub: '服务随 QQ 主进程运行', onClick: openQQ });
 const relaunchRow = item({ icon: 'restart', title: '重新启动 QQ', sub: '应用新设置；客户端会短暂断开', onClick: relaunch });
 const killRow = item({ icon: 'power', title: '停止保活并关闭 QQ', sub: '之后不会自动拉起，直到重新开启守护', onClick: stopQQ, danger: true });
-const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '内核接口',
+const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '启动阶段', 'Zygisk 加载', '内核接口',
   '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'].map((label) => ({ label }));
 const diag = dataList(DIAG);
+const kernelLog = h('pre', { class: 'diag-log', hidden: true, 'aria-label': '最近模块日志' });
 const up = updates('知弦', () => refresh());
 
 /** 表单最近一次从文件载入的值；与它不同即为草稿，草稿期间轮询不覆盖输入。 */
@@ -436,7 +548,7 @@ document.body.append(
         note('看守 qqguard 在 root 侧运行：QQ 被冻结时解冻、异常退出时按预算拉起。KernelSU 模块列表里知弦的「操作」按钮同样切换它。'),
         section('更新', 'updates'), up.list,
         note('优先使用阿里云，失败时切换到 GitHub。安装前核对 SHA-256，重启手机后生效。'))),
-    section('诊断'), diag.el,
+    section('诊断'), diag.el, kernelLog,
     h('div', { class: 'row' }, button('复制报告', 'tonal', () => copy(report(), '诊断报告'), 'copy')),
     note('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。'),
     h('p', { class: 'note footer', text: '关闭这个页面不影响服务：服务随 QQ 一起工作。' }),
@@ -545,6 +657,9 @@ function render() {
   killRow.disabled(!g || !dd?.installed);
   const rows = diagnosticRows();
   diag.set(rows.map((row) => row.value), rows.map((row) => row.tone));
+  const logText = !hz && S.kernelLog ? S.kernelLog.split('\n').slice(-16).join('\n') : '';
+  kernelLog.hidden = !logText;
+  if (logText) setText(kernelLog, logText);
 }
 
 async function probe() {

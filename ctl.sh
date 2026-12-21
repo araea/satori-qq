@@ -68,12 +68,16 @@ probe() {
     # 服务的 /healthz 不要令牌。先问设置里的端口；改了端口还没重启 QQ 时，旧服务还在默认端口上。
     hz=
     port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    host=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    [ -n "$host" ] || host=127.0.0.1
     for p in ${port:-3001} 3001; do
         [ -n "$pid" ] || break
-        h=$(curl -s -m 3 --noproxy '*' "http://127.0.0.1:$p/healthz" 2>/dev/null)
-        case $h in
-            '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; hz=$h; break ;;
-        esac
+        for hh in 127.0.0.1 "$host"; do
+            h=$(curl -s -m 3 --noproxy '*' "http://$hh:$p/healthz" 2>/dev/null)
+            case $h in
+                '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; hz=$h; break 2 ;;
+            esac
+        done
         [ "$p" = 3001 ] && break
     done
     # 服务在线时版本号直接取 /healthz，少跑一次昂贵的 dumpsys package；没服务时才回退。
@@ -90,6 +94,19 @@ probe() {
     fi
     [ -n "$v" ] && echo "qq_version=$v"
     [ -n "$c" ] && echo "qq_version_code=$c"
+    # Zygisk Next 开机时把已加载模块写进 modules_info；模块名对不上就是根本没注入。
+    for f in /data/adb/zygisksu/modules_info /data/adb/ksu/log/modules_info; do
+        [ -f "$f" ] || continue
+        if grep -q '^satori_qq ' "$f" 2>/dev/null; then echo zygisk=loaded; else echo zygisk=missing; fi
+        break
+    done
+    [ -f "$M/zygisk/arm64-v8a.so" ] && echo so=1
+    [ -f "$STATE_DIR/stage" ] && echo "stage=$(b64 < "$STATE_DIR/stage")"
+    # 端口没有响应时抓一小段模块日志：注入失败 / 启动异常 / 端口绑定失败一眼可分。
+    if [ -z "$hz" ] && command -v logcat >/dev/null 2>&1; then
+        kl=$(logcat -d -s Q.Kernel:V 2>/dev/null | tail -n 24)
+        [ -n "$kl" ] && echo "kernel_log=$(printf '%s' "$kl" | b64)"
+    fi
     # 看守的 online 字段只是重复探测；管理页已经拿了 /healthz，这里跳过第二次 curl。
     g=$(QQGUARD_SKIP_HEALTHZ=1 guard status --json 2>/dev/null | grep '^{' | tail -n 1)
     [ -n "$g" ] && echo "guard=$(printf '%s' "$g" | b64)"

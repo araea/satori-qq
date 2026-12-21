@@ -34,12 +34,16 @@ public final class Main {
 
         boolean mainProcess = QQ_PKG.equals(process);
         try {
-            Cfg cfg = Cfg.load(config);
-            L.configure(cfg.verboseLogs);
             if (!mainProcess) {
                 L.i("bridge skipped in process " + process);
                 return;
             }
+            try {
+                Paths.ensure();
+                Stage.set("boot");
+            } catch (Throwable ignore) {}
+            Cfg cfg = Cfg.load(config);
+            L.configure(cfg.verboseLogs);
             // 痕迹层：旧开关先搬进 files/.svc，再删掉 files/ 下所有带模块名的旧条目。
             // 清理失败绝不能挡住桥接启动：它是收尾工作，不是前置条件。
             try {
@@ -57,13 +61,20 @@ public final class Main {
             L.i("bridge loading in process " + process);
             MsgStore store = new MsgStore();
             QQClient qq = new QQClient(host, true, app);
-            qq.installActivityState();
             SatoriHub hub = new SatoriHub(cfg, qq, store);
             hub.start();
+            Stage.set("started");
+            // Optional bookkeeping must never stand between QQ startup and the listener.
+            Thread activity = new Thread(() -> {
+                try { qq.installActivityState(); } catch (Throwable t) { L.e("activity state init", t); }
+            }, "pool-4-thread-5");
+            activity.setDaemon(true);
+            activity.start();
             qq.installHooks();
             L.i("bridge initialization scheduled");
         } catch (Throwable t) {
             L.e("bridge failed to start", t);
+            Stage.set("failed:" + t.getClass().getSimpleName());
         }
     }
 }

@@ -5,6 +5,7 @@ import android.content.ContextWrapper;
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
+import com.satori.qq.Stage;
 import com.satori.qq.net.HttpServer;
 import com.satori.qq.packet.PacketSvc;
 import com.satori.qq.qq.Compat;
@@ -57,6 +58,8 @@ final class Monitor {
 
     private volatile long lastNameGuardMs;
     private volatile String nameGuard = "idle";
+    private final long bootAtMs = System.currentTimeMillis();
+    private String stageWritten = "";
 
     Monitor(Cfg cfg, QQClient qq, Identity identity, Events events, OutboundGate gate, Inbound inbound,
             MsgStore store, Runnable clearAccountState) {
@@ -74,18 +77,29 @@ final class Monitor {
     void start(HttpServer httpServer) {
         server = httpServer;
         Thread bootstrap = Workers.daemon(Workers.BOOTSTRAP, () -> {
-            // QQ hooks are installed immediately by Main. Only the listener waits for a Context.
-            Context context = qq.appContext();
-            for (int retry = 0; !contextReady(context) && retry < 200; retry++) {
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException stopped) {
-                    return;
+            try {
+                // QQ hooks are installed immediately by Main. Only the listener waits for a Context.
+                Context context = qq.appContext();
+                for (int retry = 0; !contextReady(context) && retry < 200; retry++) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException stopped) {
+                        return;
+                    }
+                    context = qq.appContext();
                 }
-                context = qq.appContext();
+                if (contextReady(context)) cfg.enabled = readEnabled(context, cfg.enabled);
+                if (cfg.enabled) startServing(); else enterStandby();
+            } catch (Throwable t) {
+                L.e("monitor bootstrap", t);
+                stage("bootstrap-error:" + t.getClass().getSimpleName());
+                // A context/notification hiccup must never leave the listener down.
+                try {
+                    if (!serving && cfg.enabled) startServing();
+                } catch (Throwable again) {
+                    L.e("monitor bootstrap fallback", again);
+                }
             }
-            if (contextReady(context)) cfg.enabled = readEnabled(context, cfg.enabled);
-            if (cfg.enabled) startServing(); else enterStandby();
             watchSwitch();
         });
         bootstrap.start();
@@ -101,21 +115,28 @@ final class Monitor {
         // 管理页写坏的配置不能让服务带着默认值（无令牌）跑起来：保持关闭，等配置修好、重启 QQ。
         if ("module-invalid".equals(cfg.source)) {
             L.w("module config invalid; staying off");
+            stage("config-invalid");
             return;
         }
         serving = true;
         final long gen = ++generation;
-        Keepalive.setEnabled(true);
-        // 先拿锁再开端口：客户端可能在第一拍状态循环之前就发来请求。
         try {
-            WakeLockCtl wake = wakeLock();
-            if (wake != null) wake.hold(true);
+            Keepalive.setEnabled(true);
+            // 先拿锁再开端口：客户端可能在第一拍状态循环之前就发来请求。
+            try {
+                WakeLockCtl wake = wakeLock();
+                if (wake != null) wake.hold(true);
+            } catch (Throwable t) {
+                L.e("wake lock init", t);
+            }
+            HttpServer s = server;
+            if (s != null) s.start();
+            Workers.start(Workers.STATUS_MONITOR, () -> loop(gen));
         } catch (Throwable t) {
-            L.e("wake lock init", t);
+            serving = false;
+            L.e("start serving", t);
+            stage("start-error:" + t.getClass().getSimpleName());
         }
-        HttpServer s = server;
-        if (s != null) s.start();
-        Workers.start(Workers.STATUS_MONITOR, () -> loop(gen));
     }
 
     private synchronized void enterStandby() {
@@ -134,6 +155,7 @@ final class Monitor {
             // A wedged kernel call must not keep the switch from turning the rest off.
         }
         releaseKernelForeground();
+        stage("disabled");
         L.i("master switch off: listener, notice, wake lock and keepalive stopped");
     }
 
@@ -211,6 +233,12 @@ final class Monitor {
         return s == null ? 0 : s.connectionCount();
     }
 
+    private void stage(String value) {
+        if (value == null || value.equals(stageWritten)) return;
+        stageWritten = value;
+        Stage.set(value);
+    }
+
     // ------------------------------------------------------------------ 状态循环
 
     private void loop(long gen) {
@@ -258,6 +286,13 @@ final class Monitor {
                     events.heartbeat(now, interval);
                 }
                 events.flushAwaiting();
+                if (listening()) {
+                    String reason = String.valueOf(qq.onlineDetail().optString("reason", ""));
+                    stage(online ? "running online=1" : "running online=0 reason=" + reason);
+                } else if (System.currentTimeMillis() - bootAtMs > 2500L) {
+                    String err = server == null ? "" : server.lastError();
+                    stage(err.isEmpty() ? "not-listening" : "listen-error:" + err);
+                }
             } catch (Throwable ignore) {
                 // 一拍出错不能让循环死掉
             }
@@ -356,8 +391,6 @@ final class Monitor {
         Context ready = qq.appContext();
         // 会话可能比 Application 早到：补挂一次 Keepalive（install 幂等）。
         if (contextReady(ready)) Keepalive.install(ready);
-        // QQ 的 RFix 代理会被真身替换；拿到真实 Application 后补挂一次生命周期回调。
-        qq.installActivityState();
         // 唤醒锁不依赖通知是否可见：模块开启、服务在跑，就自动持有；关闭时 enterStandby 释放。
         try {
             WakeLockCtl wake = wakeLock();

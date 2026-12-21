@@ -429,24 +429,31 @@ public final class StatusNotice {
     /** A cheap, main-thread-only self-check while the host is on screen. */
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
-            synchronized (StatusNotice.this) {
-                if (!active || !foreground) {
-                    watchScheduled = false;
-                    return;
+            boolean again = false;
+            try {
+                synchronized (StatusNotice.this) {
+                    if (!active || !foreground) {
+                        watchScheduled = false;
+                        return;
+                    }
+                    long now = SystemClock.elapsedRealtime();
+                    Boolean alive = stillPosted();
+                    if (lastView != null && (alive == Boolean.FALSE
+                            || (alive == null && lastPostedAt > 0 && now - lastPostedAt >= 60_000L))) {
+                        noteMissing(now);
+                        post(lastView, false);
+                    } else if (alive == Boolean.TRUE) {
+                        misses = 0;
+                        missingSincePost = false;
+                    }
+                    lastAliveCheckMs = now;
+                    again = true;
                 }
-                long now = SystemClock.elapsedRealtime();
-                Boolean alive = stillPosted();
-                if (lastView != null && (alive == Boolean.FALSE
-                        || (alive == null && lastPostedAt > 0 && now - lastPostedAt >= 60_000L))) {
-                    noteMissing(now);
-                    post(lastView, false);
-                } else if (alive == Boolean.TRUE) {
-                    misses = 0;
-                    missingSincePost = false;
-                }
-                lastAliveCheckMs = now;
+            } catch (Throwable t) {
+                L.e("notice watchdog", t);
+                again = active && foreground;
             }
-            handler.postDelayed(this, FOREGROUND_ALIVE_MS);
+            if (again && handler != null) handler.postDelayed(this, FOREGROUND_ALIVE_MS);
         }
     };
 
@@ -466,16 +473,20 @@ public final class StatusNotice {
 
     /** Force a repair attempt when the system says the entry is gone (or cannot tell). */
     private void repairNow() {
-        synchronized (StatusNotice.this) {
-            if (!active || lastView == null) return;
-            Boolean alive = stillPosted();
-            if (alive == Boolean.TRUE) {
-                misses = 0;
-                missingSincePost = false;
-                return;
+        try {
+            synchronized (StatusNotice.this) {
+                if (!active || lastView == null) return;
+                Boolean alive = stillPosted();
+                if (alive == Boolean.TRUE) {
+                    misses = 0;
+                    missingSincePost = false;
+                    return;
+                }
+                noteMissing(SystemClock.elapsedRealtime());
+                post(lastView, false);
             }
-            noteMissing(SystemClock.elapsedRealtime());
-            post(lastView, false);
+        } catch (Throwable t) {
+            L.e("notice repair", t);
         }
     }
 
@@ -485,11 +496,15 @@ public final class StatusNotice {
      * getActiveNotifications() cannot confirm the entry.
      */
     private void reassertSoon() {
-        if (handler == null) return;
-        handler.removeCallbacks(repairShort);
-        handler.removeCallbacks(repairLong);
-        handler.postDelayed(repairShort, 300L);
-        handler.postDelayed(repairLong, 1000L);
+        try {
+            if (handler == null) return;
+            handler.removeCallbacks(repairShort);
+            handler.removeCallbacks(repairLong);
+            handler.postDelayed(repairShort, 300L);
+            handler.postDelayed(repairLong, 1000L);
+        } catch (Throwable t) {
+            L.e("notice repair schedule", t);
+        }
     }
 
     /** QQ's own Activity callbacks: the only public signal that the host came to the front. */
@@ -497,21 +512,33 @@ public final class StatusNotice {
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
         @Override public void onActivityStarted(Activity activity) {}
         @Override public void onActivityResumed(Activity activity) {
-            resumed.add(activity);
-            updateForeground();
-            reassertSoon();
+            try {
+                resumed.add(activity);
+                updateForeground();
+                reassertSoon();
+            } catch (Throwable t) {
+                L.e("notice resume", t);
+            }
         }
         @Override public void onActivityPaused(Activity activity) {
-            resumed.remove(activity);
-            updateForeground();
+            try {
+                resumed.remove(activity);
+                updateForeground();
+            } catch (Throwable t) {
+                L.e("notice pause", t);
+            }
         }
         @Override public void onActivityStopped(Activity activity) {}
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
         @Override public void onActivityDestroyed(Activity activity) {
             // QQ destroys its splash activity without an onPause in some launches; without this the
             // app would stay "foreground" forever and the 200 ms watchdog would keep polling.
-            resumed.remove(activity);
-            updateForeground();
+            try {
+                resumed.remove(activity);
+                updateForeground();
+            } catch (Throwable t) {
+                L.e("notice destroy", t);
+            }
         }
         @Override public void onActivityPostResumed(Activity activity) {
             reassertSoon();

@@ -888,25 +888,29 @@ public final class QQClient {
         } catch (Throwable ignore) {}
         // Last resort: unwrap QQ's RFix/Tinker Application proxy chain (delegateApplication /
         // applicationLike). Only accept an object that really carries the MobileQQ runtime.
-        Object app = hostApp;
-        for (int depth = 0; depth < 4 && app != null; depth++) {
-            if (app.getClass().getName().equals(MOBILEQQ) || hasNoArgMethod(app.getClass(), "peekAppRuntime")) {
-                return app;
+        try {
+            Object app = hostApp;
+            for (int depth = 0; depth < 4 && app != null; depth++) {
+                if (app.getClass().getName().equals(MOBILEQQ) || hasNoArgMethod(app.getClass(), "peekAppRuntime")) {
+                    return app;
+                }
+                Object next = ref.getOrNull(app, "delegateApplication");
+                if (next == null) next = ref.getOrNull(app, "applicationLike");
+                if (next == null || next == app) break;
+                app = next;
             }
-            Object next = ref.getOrNull(app, "delegateApplication");
-            if (next == null) next = ref.getOrNull(app, "applicationLike");
-            if (next == null || next == app) break;
-            app = next;
-        }
+        } catch (Throwable ignore) {}
         return null;
     }
 
     private static boolean hasNoArgMethod(Class<?> type, String name) {
-        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (m.getParameterCount() == 0 && m.getName().equals(name)) return true;
+        try {
+            for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getParameterCount() == 0 && m.getName().equals(name)) return true;
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 
@@ -964,10 +968,17 @@ public final class QQClient {
         sessionPollStarted = true;
         Thread t = new Thread(() -> {
             for (;;) {
-                Object s = peekSession();
-                if (s != null && s != session) onSession(s);
-                // 会话在了但回包通道还没装上（QQ 的原生库可能比会话晚一步注册），继续试。
-                if (session != null && !PacketSvc.ssoHookInstalled()) packetSvc.installHooks();
+                try {
+                    Object s = peekSession();
+                    if (s != null && s != session) onSession(s);
+                    // 会话在了但回包通道还没装上（QQ 的原生库可能比会话晚一步注册），继续试。
+                    if (session != null && !PacketSvc.ssoHookInstalled()) packetSvc.installHooks();
+                } catch (Throwable t2) {
+                    // An uncaught exception in any Android thread kills the host process; a
+                    // reflection miss on another QQ build must only stall the probe, never QQ.
+                    sessionProbe = "probe-exception:" + t2.getClass().getSimpleName();
+                    L.e("session poll", t2);
+                }
                 try {
                     Thread.sleep(session == null ? 1000L : 10000L);
                 } catch (InterruptedException e) {
@@ -992,6 +1003,16 @@ public final class QQClient {
      * {@link #sessionProbe}（healthz 的 session 段直接看得到，不用翻 logcat）。
      */
     private Object peekSession() {
+        try {
+            return peekSessionInner();
+        } catch (Throwable t) {
+            sessionProbe = "probe-exception:" + t.getClass().getSimpleName();
+            L.e("peekSession", t);
+            return null;
+        }
+    }
+
+    private Object peekSessionInner() {
         StringBuilder log = new StringBuilder();
         Object[] runtimes = collectRuntimes();
         boolean sawRuntime = false;
@@ -1089,16 +1110,20 @@ public final class QQClient {
     /** 扫类层级上的字段，返回第一个类型名以 suffix 结尾且非空的字段值（例如 wrapperSession）。 */
     private Object scanFieldsReturning(Object target, String suffix) {
         scanHit = "";
-        for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers())) continue;
-                if (!f.getType().getName().endsWith(suffix)) continue;
-                try {
-                    f.setAccessible(true);
-                    Object v = f.get(target);
-                    if (v != null) { scanHit = f.getName(); return v; }
-                } catch (Throwable ignore) {}
+        try {
+            for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    if (!f.getType().getName().endsWith(suffix)) continue;
+                    try {
+                        f.setAccessible(true);
+                        Object v = f.get(target);
+                        if (v != null) { scanHit = f.getName(); return v; }
+                    } catch (Throwable ignore) {}
+                }
             }
+        } catch (Throwable t) {
+            scanHit = "field-error:" + t.getClass().getSimpleName();
         }
         return null;
     }
@@ -1108,20 +1133,26 @@ public final class QQClient {
     /** 扫一个类（含父类）上「无参 + 返回类型名以 suffix 结尾」的方法，返回第一个非 null 结果。 */
     private Object scanNoArgReturning(Object target, String suffix) {
         scanHit = "";
+        if (target == null) { scanHit = "scan-null"; return null; }
         StringBuilder errors = new StringBuilder();
-        for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (m.getParameterCount() != 0) continue;
-                if (!m.getReturnType().getName().endsWith(suffix)) continue;
-                try {
-                    m.setAccessible(true);
-                    Object v = m.invoke(target);
-                    if (v != null) { scanHit = m.getName(); return v; }
-                } catch (Throwable t) {
-                    if (errors.length() < 200) errors.append(m.getName()).append(':')
-                            .append(t.getClass().getSimpleName()).append(' ');
+        try {
+            for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getParameterCount() != 0) continue;
+                    if (!m.getReturnType().getName().endsWith(suffix)) continue;
+                    try {
+                        m.setAccessible(true);
+                        Object v = m.invoke(target);
+                        if (v != null) { scanHit = m.getName(); return v; }
+                    } catch (Throwable t) {
+                        if (errors.length() < 200) errors.append(m.getName()).append(':')
+                                .append(t.getClass().getSimpleName()).append(' ');
+                    }
                 }
             }
+        } catch (Throwable t) {
+            scanHit = "scan-error:" + t.getClass().getSimpleName();
+            return null;
         }
         scanHit = "scan-empty" + (errors.length() == 0 ? "" : "[" + errors + "]");
         return null;
@@ -1130,18 +1161,22 @@ public final class QQClient {
     /** 把一个类（含父类）上名字含 {@code filter} 的方法签名拼成一行，给 healthz 看。 */
     private static String describeMethods(Class<?> cls, String filter) {
         StringBuilder b = new StringBuilder();
-        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (!m.getName().toLowerCase().contains(filter)) continue;
-                if (b.length() > 400) { b.append("..."); return b.toString(); }
-                b.append(m.getName()).append('(');
-                Class<?>[] p = m.getParameterTypes();
-                for (int i = 0; i < p.length; i++) {
-                    if (i > 0) b.append(',');
-                    b.append(p[i].getSimpleName());
+        try {
+            for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (!m.getName().toLowerCase().contains(filter)) continue;
+                    if (b.length() > 400) { b.append("..."); return b.toString(); }
+                    b.append(m.getName()).append('(');
+                    Class<?>[] p = m.getParameterTypes();
+                    for (int i = 0; i < p.length; i++) {
+                        if (i > 0) b.append(',');
+                        b.append(p[i].getSimpleName());
+                    }
+                    b.append(")->").append(m.getReturnType().getSimpleName()).append(' ');
                 }
-                b.append(")->").append(m.getReturnType().getSimpleName()).append(' ');
             }
+        } catch (Throwable t) {
+            b.append("error:").append(t.getClass().getSimpleName());
         }
         return b.length() == 0 ? "none" : b.toString();
     }
@@ -1197,7 +1232,12 @@ public final class QQClient {
         Thread t = new Thread(() -> {
             try {
                 while (!listenerRegistered || listenerSession != session) {
-                    tryRegisterListener();
+                    try {
+                        tryRegisterListener();
+                    } catch (Throwable t2) {
+                        listenerError = t2.getClass().getSimpleName();
+                        L.e("listener poll", t2);
+                    }
                     if (listenerRegistered && listenerSession == session) break;
                     try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
                 }
@@ -1349,12 +1389,12 @@ public final class QQClient {
     public Object getCollectionService() { return cachedSvc("getCollectionService", 7); }
 
     private synchronized void tryRegisterListener() {
-        Object targetSession = session;
-        if (targetSession == null) return;
-        if (listenerRegistered && listenerSession == targetSession) return;
-        Object msgService = getMsgService(targetSession);
-        if (msgService == null) return;
         try {
+            Object targetSession = session;
+            if (targetSession == null) return;
+            if (listenerRegistered && listenerSession == targetSession) return;
+            Object msgService = getMsgService(targetSession);
+            if (msgService == null) return;
             Class<?> li = ref.cls(MSG_LISTENER);
             Object proxy = Proxy.newProxyInstance(ref.cl, new Class[]{li}, new ListenerHandler());
             try {
@@ -1384,18 +1424,20 @@ public final class QQClient {
 
     /** addKernelMsgListener 改名时按「单参且参数类型还是监听器接口」扫一遍。 */
     private boolean invokeAddListenerFallback(Object service, Object proxy) {
-        for (Class<?> c = service.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (m.getParameterCount() != 1) continue;
-                Class<?>[] p = m.getParameterTypes();
-                if (!p[0].getName().endsWith("IKernelMsgListener")) continue;
-                try {
-                    m.setAccessible(true);
-                    m.invoke(service, proxy);
-                    return true;
-                } catch (Throwable ignore) {}
+        try {
+            for (Class<?> c = service.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getParameterCount() != 1) continue;
+                    Class<?>[] p = m.getParameterTypes();
+                    if (!p[0].getName().endsWith("IKernelMsgListener")) continue;
+                    try {
+                        m.setAccessible(true);
+                        m.invoke(service, proxy);
+                        return true;
+                    } catch (Throwable ignore) {}
+                }
             }
-        }
+        } catch (Throwable ignore) {}
         return false;
     }
 

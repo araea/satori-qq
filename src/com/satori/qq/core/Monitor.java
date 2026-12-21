@@ -192,13 +192,17 @@ final class Monitor {
                 } catch (InterruptedException stop) {
                     return;
                 }
-                Context ctx = qq.appContext();
-                if (ctx == null) continue;
-                boolean on = readEnabled(ctx, cfg.enabled);
-                if (on == cfg.enabled) continue;
-                cfg.enabled = on;
-                L.i("master switch -> " + (on ? "on" : "off"));
-                if (on) startServing(); else enterStandby();
+                try {
+                    Context ctx = qq.appContext();
+                    if (ctx == null) continue;
+                    boolean on = readEnabled(ctx, cfg.enabled);
+                    if (on == cfg.enabled) continue;
+                    cfg.enabled = on;
+                    L.i("master switch -> " + (on ? "on" : "off"));
+                    if (on) startServing(); else enterStandby();
+                } catch (Throwable t2) {
+                    L.e("master switch watch", t2);
+                }
             }
         }, "pool-4-thread-3");
         t.setDaemon(true);
@@ -443,13 +447,15 @@ final class Monitor {
         Workers.start(Workers.RESTART, () -> {
             try {
                 Thread.sleep(delayMs);
+                L.i("restart requested; exiting QQ process (reopen to bring the service back)");
+                StatusNotice n = notice;
+                if (n != null) n.cancel();
+                Runtime.getRuntime().exit(0);
             } catch (InterruptedException ignore) {
                 return;
+            } catch (Throwable t) {
+                L.e("restart worker", t);
             }
-            L.i("restart requested; exiting QQ process (reopen to bring the service back)");
-            StatusNotice n = notice;
-            if (n != null) n.cancel();
-            Runtime.getRuntime().exit(0);
         });
     }
 

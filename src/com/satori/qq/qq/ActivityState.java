@@ -93,27 +93,29 @@ public final class ActivityState {
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
         @Override public void onActivityStarted(Activity activity) {}
         @Override public void onActivityResumed(Activity activity) {
-            synchronized (LOCK) {
-                RESUMED.add(activity);
-                seenResume = true;
-                topClass = activity.getClass().getName();
-                updatedAtMs = System.currentTimeMillis();
-            }
+            try {
+                synchronized (LOCK) {
+                    RESUMED.add(activity);
+                    seenResume = true;
+                    topClass = activity.getClass().getName();
+                    updatedAtMs = System.currentTimeMillis();
+                }
+            } catch (Throwable ignore) {}
         }
         @Override public void onActivityPaused(Activity activity) {
-            synchronized (LOCK) {
-                RESUMED.remove(activity);
-            }
+            try {
+                synchronized (LOCK) { RESUMED.remove(activity); }
+            } catch (Throwable ignore) {}
         }
         @Override public void onActivityStopped(Activity activity) {
-            synchronized (LOCK) {
-                RESUMED.remove(activity);
-            }
+            try {
+                synchronized (LOCK) { RESUMED.remove(activity); }
+            } catch (Throwable ignore) {}
         }
         @Override public void onActivityDestroyed(Activity activity) {
-            synchronized (LOCK) {
-                RESUMED.remove(activity);
-            }
+            try {
+                synchronized (LOCK) { RESUMED.remove(activity); }
+            } catch (Throwable ignore) {}
         }
         @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
     }

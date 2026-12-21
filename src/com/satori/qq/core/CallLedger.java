@@ -22,7 +22,14 @@ final class CallLedger {
     /** 最多记多少条；超了先丢最老的。 */
     static final int CAPACITY = 128;
 
-    private record Entry(long at, Object result, ApiError failure) {}
+    private static final class Entry {
+        final long at;
+        final Object result;
+        final ApiError failure;
+        Entry(long at, Object result, ApiError failure) {
+            this.at = at; this.result = result; this.failure = failure;
+        }
+    }
 
     private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>();
 

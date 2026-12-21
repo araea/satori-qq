@@ -20,6 +20,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -125,7 +126,7 @@ final class HttpRoutes {
             }
             return result;
         } catch (ApiError e) {
-            Map<String, String> extra = e.retryAfter > 0 ? Map.of("Retry-After", String.valueOf(e.retryAfter)) : null;
+            Map<String, String> extra = e.retryAfter > 0 ? Collections.singletonMap("Retry-After", String.valueOf(e.retryAfter)) : null;
             return HttpResult.error(e.http(), e.slug, e.getMessage(), extra);
         } catch (IllegalArgumentException e) {
             // 参数缺失 / 格式不对是调用方的问题，不是服务端错误。扩展动作大量用这个异常。
@@ -494,7 +495,7 @@ final class HttpRoutes {
         String text = req.bodyText();
         String type = req.header("content-type");
         if (type.toLowerCase(Locale.ROOT).startsWith("multipart/form-data")) {
-            List<Multipart.Part> parts = List.of();
+            List<Multipart.Part> parts = Collections.emptyList();
             try {
                 parts = Multipart.parseStream(new ByteArrayInputStream(req.body), type, Media.uploadDir(), 1024 * 1024);
                 for (Multipart.Part part : parts) {

@@ -2,6 +2,7 @@ package com.satori.qq.core;
 
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.os.Build;
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
@@ -460,6 +461,22 @@ final class Monitor {
         });
     }
 
+    /** 把异常及其 cause 链拼成一行；ClassValue/Record 这类缺类错误常常落在 cause 里。 */
+    static String errorText(Throwable t) {
+        if (t == null) return "unknown";
+        StringBuilder b = new StringBuilder();
+        Throwable cur = t;
+        for (int depth = 0; cur != null && depth < 5; depth++) {
+            if (depth > 0) b.append(" <- ");
+            String s = String.valueOf(cur);
+            if (b.indexOf(s) < 0) b.append(s);
+            Throwable next = cur.getCause();
+            if (next == null || next == cur) break;
+            cur = next;
+        }
+        return b.toString();
+    }
+
     // ------------------------------------------------------------------ 内核接口面自检
 
     /** 内核接口面自检。QQ 版本变了就重算，便于升级后第一眼看到断在哪。 */
@@ -489,7 +506,7 @@ final class Monitor {
         } catch (Throwable t) {
             L.e("compat audit", t);
             try {
-                return new JSONObject().put("ok", false).put("error", String.valueOf(t));
+                return new JSONObject().put("ok", false).put("error", errorText(t));
             } catch (Exception e) {
                 return new JSONObject();
             }
@@ -526,6 +543,7 @@ final class Monitor {
                 .put("self_id", identity.selfUin())
                 .put("qq_version", qq.qqVersion())
                 .put("qq_version_code", qq.qqVersionCode())
+                .put("android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
                 .put("compat", compatSummary())
                 .put("qq_upgrade", upgrade.recent())
                 .put("online_since_epoch_ms", gate.onlineSinceMs())

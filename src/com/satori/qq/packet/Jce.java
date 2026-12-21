@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -198,8 +199,8 @@ public final class Jce {
                 .str(6, func)
                 .bytes(7, sBuffer)
                 .num(8, 0)
-                .map(9, Map.of())
-                .map(10, Map.of())
+                .map(9, Collections.emptyMap())
+                .map(10, Collections.emptyMap())
                 .toByteArray();
         byte[] out = new byte[pkt.length + 4];
         int len = out.length;

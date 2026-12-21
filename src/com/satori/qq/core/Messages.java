@@ -6,6 +6,7 @@ import com.satori.qq.satori.Batching;
 import com.satori.qq.satori.Codec;
 import com.satori.qq.satori.Elements;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -102,7 +103,7 @@ final class Messages {
                 current = new ArrayList<>();
             }
             if (el.attrs.optBoolean("forward", false) || hasChildMessage(el)) {
-                out.add(List.of(el));
+                out.add(Collections.singletonList(el));
             } else if (!el.children.isEmpty()) {
                 List<Elements.El> body = new ArrayList<>();
                 for (Elements.El child : el.children) {
@@ -155,7 +156,7 @@ final class Messages {
         if (msgService == null) throw ApiError.failed("kernel not ready");
         Object contact = qq.ref.neu(QQClient.CONTACT, r.chatType, r.peer(), "");
         KernelAck ack = new KernelAck();
-        qq.ref.call(msgService, "recallMsg", contact, new ArrayList<>(List.of(r.msgId)),
+        qq.ref.call(msgService, "recallMsg", contact, new ArrayList<>(Collections.singletonList(r.msgId)),
                 ack.proxy(qq.ref, QQClient.IOPERATE_CB, "onResult"));
         ack.await("recall");
         events.recalled(r.chatType == QQClient.CT_GROUP, r.peerUin, r.senderUin, identity.selfUin(), r.id, r.msgId);

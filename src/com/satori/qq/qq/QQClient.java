@@ -3,7 +3,6 @@ package com.satori.qq.qq;
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
-import android.os.Build;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
 import com.satori.qq.packet.PacketSvc;
@@ -1809,7 +1808,7 @@ public final class QQClient {
                 PackageInfo info = app.getPackageManager()
                         .getPackageInfo("com.tencent.mobileqq", 0);
                 if (info != null && info.versionName != null && !info.versionName.isEmpty()) {
-                    qqBuild = Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+                    qqBuild = info.versionCode;
                     qqVersionCached = info.versionName;
                     return info.versionName;
                 }
@@ -3089,7 +3088,7 @@ public final class QQClient {
     }
 
     public MsgListResult getMsgsByMsgId(int chatType, String peerUid, long msgId) {
-        return getMsgsByMsgIds(chatType, peerUid, msgId == 0 ? Collections.emptyList() : List.of(msgId));
+        return getMsgsByMsgIds(chatType, peerUid, msgId == 0 ? Collections.emptyList() : Collections.singletonList(msgId));
     }
 
     /** 批量按 msgId 取记录：整页空壳一次补齐，内部只发一条内核请求。 */

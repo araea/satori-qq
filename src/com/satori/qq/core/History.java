@@ -8,6 +8,7 @@ import com.satori.qq.qq.Ref;
 import com.satori.qq.satori.Codec;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -34,7 +35,19 @@ import org.json.JSONObject;
  */
 final class History {
     /** 一页历史里的一条：整形好的条目，加上排序与游标要用的内核字段。 */
-    private record Row(JSONObject item, long msgId, long time, long seq, String text) {}
+    private static final class Row {
+        final JSONObject item;
+        final long msgId, time, seq;
+        final String text;
+        Row(JSONObject item, long msgId, long time, long seq, String text) {
+            this.item = item; this.msgId = msgId; this.time = time; this.seq = seq; this.text = text;
+        }
+        JSONObject item() { return item; }
+        long msgId() { return msgId; }
+        long time() { return time; }
+        long seq() { return seq; }
+        String text() { return text; }
+    }
 
     /** 一次翻页过程中攒下的东西。 */
     private static final class Page {
@@ -74,7 +87,17 @@ final class History {
     });
 
     /** 一个检索目标：chatType + 内核要的 peerUid（群号字符串，或私聊 uid）。 */
-    private record Target(int chatType, String peerUid, long peerUin) {}
+    private static final class Target {
+        final int chatType;
+        final String peerUid;
+        final long peerUin;
+        Target(int chatType, String peerUid, long peerUin) {
+            this.chatType = chatType; this.peerUid = peerUid; this.peerUin = peerUin;
+        }
+        int chatType() { return chatType; }
+        String peerUid() { return peerUid; }
+        long peerUin() { return peerUin; }
+    }
 
     /** 一页还没发完的检索结果；{@code next} 带着它继续翻，不用重跑整个查询。 */
     private static final class FtsSession {
@@ -265,8 +288,8 @@ final class History {
         long next = Ids.parse(p.optString("next", "0"));
         String direction = p.optString("direction", "before").toLowerCase(Locale.ROOT);
         String order = p.optString("order", "asc").toLowerCase(Locale.ROOT);
-        if (!List.of("before", "after", "around").contains(direction)) throw ApiError.badRequest("invalid direction");
-        if (!List.of("asc", "desc").contains(order)) throw ApiError.badRequest("invalid order");
+        if (!Arrays.asList("before", "after", "around").contains(direction)) throw ApiError.badRequest("invalid direction");
+        if (!Arrays.asList("asc", "desc").contains(order)) throw ApiError.badRequest("invalid order");
         if (next == 0 && !"before".equals(direction)) throw ApiError.badRequest("direction requires next cursor");
         boolean group = !Codec.isPrivateChannel(channelId);
         long peer = Codec.channelPeer(channelId);
@@ -494,7 +517,7 @@ final class History {
         long user = p.optLong("user_id", 0);
         int limit = Math.min(Math.max(p.optInt("limit", 20), 1), 50);
         String mode = p.optString("mode", "auto").toLowerCase(Locale.ROOT);
-        if (!List.of("auto", "kernel", "local").contains(mode)) throw ApiError.badRequest("invalid mode");
+        if (!Arrays.asList("auto", "kernel", "local").contains(mode)) throw ApiError.badRequest("invalid mode");
         int fields = Math.max(0, p.optInt("search_fields", p.optInt("fields", 3)));
         List<String> words = keywordWords(keyword);
 
@@ -515,7 +538,7 @@ final class History {
         boolean timedOut = false;
         int searched = 0;
         if (!"local".equals(mode)) {
-            List<Target> targets = one != null ? List.of(one) : null;
+            List<Target> targets = one != null ? Collections.singletonList(one) : null;
             searched = targets == null ? 0 : targets.size();
             if (one != null) {
                 QQClient.FtsPage page = qq.searchMsgWithKeywords(words, one.chatType(),
@@ -977,7 +1000,7 @@ final class History {
         for (String part : parts) {
             if (!part.isEmpty() && words.size() < 8) words.add(part);
         }
-        return words.isEmpty() ? List.of(keyword) : words;
+        return words.isEmpty() ? Collections.singletonList(keyword) : words;
     }
 
     private static void sortHits(List<JSONObject> hits) {

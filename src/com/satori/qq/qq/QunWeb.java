@@ -27,7 +27,19 @@ public final class QunWeb {
     private QunWeb() {}
 
     /** 网页凭据：qun.qq.com 的 p_skey，外加能拿到时的 skey（bkn 优先按它算）。 */
-    public record Ticket(String uin, String pskey, String skey) {
+    public static final class Ticket {
+        private final String uin;
+        private final String pskey;
+        private final String skey;
+
+        public Ticket(String uin, String pskey, String skey) {
+            this.uin = uin; this.pskey = pskey; this.skey = skey;
+        }
+
+        public String uin() { return uin; }
+        public String pskey() { return pskey; }
+        public String skey() { return skey; }
+
         String cookie() {
             StringBuilder out = new StringBuilder("uin=o").append(uin).append("; p_uin=o").append(uin)
                     .append("; p_skey=").append(pskey);

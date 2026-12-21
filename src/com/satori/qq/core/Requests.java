@@ -13,9 +13,34 @@ import org.json.JSONObject;
 
 /** 好友申请与入群申请：从内核通知生成事件，记住还没处理的，再按 flag 同意或拒绝。 */
 final class Requests {
-    private record Friend(String uid, long time, JSONObject event, boolean decided) {}
+    private static final class Friend {
+        final String uid;
+        final long time;
+        final JSONObject event;
+        final boolean decided;
+        Friend(String uid, long time, JSONObject event, boolean decided) {
+            this.uid = uid; this.time = time; this.event = event; this.decided = decided;
+        }
+        String uid() { return uid; }
+        long time() { return time; }
+        JSONObject event() { return event; }
+        boolean decided() { return decided; }
+    }
 
-    private record Group(long seq, long groupCode, Object type, JSONObject event, boolean decided) {}
+    private static final class Group {
+        final long seq, groupCode;
+        final Object type;
+        final JSONObject event;
+        final boolean decided;
+        Group(long seq, long groupCode, Object type, JSONObject event, boolean decided) {
+            this.seq = seq; this.groupCode = groupCode; this.type = type; this.event = event; this.decided = decided;
+        }
+        long seq() { return seq; }
+        long groupCode() { return groupCode; }
+        Object type() { return type; }
+        JSONObject event() { return event; }
+        boolean decided() { return decided; }
+    }
 
     private final QQClient qq;
     private final Identity identity;

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,13 @@ final class Events {
     private static final int REPLAY_BUFFER = 4096;
 
     /** 重放缓冲里的一条：客户端要的是原样的帧，不必为每一页重新序列化 JSONObject。 */
-    private record Replay(long sn, byte[] json) {}
+    private static final class Replay {
+        final long sn;
+        final byte[] json;
+        Replay(long sn, byte[] json) { this.sn = sn; this.json = json; }
+        long sn() { return sn; }
+        byte[] json() { return json; }
+    }
 
     private final Cfg cfg;
     private final Identity identity;
@@ -82,7 +89,7 @@ final class Events {
     private static final long[] JOIN_RETRY_MS = {0, 500, 1_000, 2_000, 4_000, 8_000, 12_000, 20_000, 60_000};
     /** 挂这么久还没认出人就放弃，交给成员列表回调。 */
     private static final long JOIN_PARK_MS = 10 * 60_000L;
-    private volatile Supplier<Collection<JSONObject>> pending = List::of;
+    private volatile Supplier<Collection<JSONObject>> pending = Collections::emptyList;
     private final Webhooks webhooks;
 
     // Server-side heartbeat counters, surfaced in /healthz. Application-level OP_PING answers

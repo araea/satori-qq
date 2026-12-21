@@ -276,7 +276,6 @@ public final class StatusNotice {
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setLocalOnly(true)
-                .setFlag(Notification.FLAG_NO_CLEAR, true)
                 .setColor(v.color);
         if (v.timer) {
             b.setWhen(v.since);
@@ -284,7 +283,10 @@ public final class StatusNotice {
         }
         PendingIntent open = openAppIntent();
         if (open != null) b.setContentIntent(open);
-        return b.build();
+        Notification n = b.build();
+        // Builder.setFlag(int, boolean) is API 30; patch the built flags so minSdk 26 keeps NO_CLEAR.
+        n.flags |= Notification.FLAG_NO_CLEAR;
+        return n;
     }
 
     /**

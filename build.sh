@@ -36,6 +36,7 @@ find $R/src -name '*.java' > $OUT/sources.txt
 javac --release 17 -classpath $ANDROID_JAR:$R/libs/json.jar -encoding UTF-8 \
   -Xlint:all,-deprecation,-serial,-rawtypes -d $OUT/classes @$OUT/sources.txt
 echo "   compiled $(find $OUT/classes -name '*.class' | wc -l) classes"
+ANDROID_JAR=$ANDROID_JAR python3 "$R/scripts/api-check.py" "$OUT/classes"
 
 echo "== 2. d8 -> dex =="
 rm -rf $OUT/module-dex && mkdir -p $OUT/module-dex

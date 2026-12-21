@@ -419,6 +419,7 @@ function diagnosticRows() {
   const build = dd?.qqCode || hz?.qq_version_code;
   const client = version ? `${version}${build ? `（${build}）` : ''}` : (dd?.installed ? '已安装' : '未安装');
   const versionTone = qqMismatch() ? 'warn' : version ? 'ok' : 'neutral';
+  const android = hz?.android ? String(hz.android) : '—';
   const moduleTone = !dd ? 'neutral' : dd.module ? (dd.updateVersion ? 'warn' : 'ok') : 'error';
   const runningTone = !hz ? 'error' : (dd?.version && dd.version !== hz.version) ? 'warn' : 'ok';
   const sourceTone = !hz ? 'neutral' : hz.config_status === 'module-invalid' ? 'error' : pending() ? 'warn' : 'neutral';
@@ -428,6 +429,7 @@ function diagnosticRows() {
     { label: '已安装的模块', value: module, tone: moduleTone },
     { label: '运行中的模块', value: running, tone: runningTone },
     { label: 'QQ 版本', value: client, tone: versionTone },
+    { label: '系统版本', value: android, tone: hz?.android ? 'ok' : 'neutral' },
     { label: '在线判定', value: online, tone: onlineTone },
     { label: '内核会话', value: session, tone: sessionTone },
     { label: '启动阶段', value: stageText, tone: stageTone },
@@ -510,7 +512,7 @@ const guardSwitch = switchItem({ icon: 'shield', title: '保持 QQ 在线', onCh
 const openRow = item({ icon: 'open', title: '打开 QQ', sub: '服务随 QQ 主进程运行', onClick: openQQ });
 const relaunchRow = item({ icon: 'restart', title: '重新启动 QQ', sub: '应用新设置；客户端会短暂断开', onClick: relaunch });
 const killRow = item({ icon: 'power', title: '停止保活并关闭 QQ', sub: '之后不会自动拉起，直到重新开启守护', onClick: stopQQ, danger: true });
-const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '在线判定', '内核会话', '启动阶段', 'Zygisk 加载', '类加载器',
+const DIAG = ['模块开关', '已安装的模块', '运行中的模块', 'QQ 版本', '系统版本', '在线判定', '内核会话', '启动阶段', 'Zygisk 加载', '类加载器',
   '内核接口', '设置来源', '状态通知', '唤醒锁', '请求失败', '会话错误', '常驻守护'].map((label) => ({ label }));
 const diag = dataList(DIAG);
 const kernelLog = h('pre', { class: 'diag-log', hidden: true, 'aria-label': '最近模块日志' });

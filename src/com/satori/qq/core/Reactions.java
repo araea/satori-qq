@@ -7,6 +7,7 @@ import com.satori.qq.qq.Ref;
 import com.satori.qq.satori.Codec;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -335,7 +336,7 @@ final class Reactions {
 
     private Map<String, Long> snapshot(Object record) {
         Object raw = qq.ref.getOrNull(record, "emojiLikesList");
-        if (!(raw instanceof List<?> likes) || likes.isEmpty()) return Map.of();
+        if (!(raw instanceof List<?> likes) || likes.isEmpty()) return Collections.emptyMap();
         Map<String, Long> out = new LinkedHashMap<>();
         for (Object like : likes) {
             if (like == null) continue;

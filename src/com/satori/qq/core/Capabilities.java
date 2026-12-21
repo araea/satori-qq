@@ -3,6 +3,10 @@ package com.satori.qq.core;
 import com.satori.qq.net.HttpServer;
 import com.satori.qq.qq.ExtraSvc;
 import com.satori.qq.satori.Codec;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.json.JSONArray;
@@ -17,7 +21,7 @@ final class Capabilities {
      * 以扩展动作的形式回来（`ExtraSvc` 的注册表），所以从这份名单里去掉——名单只列
      * **当前**仍然没有的动作，两者不能同时成立。
      */
-    private static final List<String> REMOVED_0_17 = List.of(
+    private static final List<String> REMOVED_0_17 = Arrays.asList(
             "group_overview", "group_extra", "member_info", "group_member_search", "recent_contacts",
             "contact_search", "friend_relation", "profile_self", "group_honor",
             "group_active", "group_anniversary",
@@ -28,7 +32,7 @@ final class Capabilities {
      * 0.23.0 收掉的：这些在旧实现里靠通用 Java hook 才成立。`like` 在 0.53.0 改走裸 SSO
      * 通道回来了（ExtraSvc 注册表），所以名单现在是空的。
      */
-    private static final Map<String, String> REMOVED_0_23 = Map.of();
+    private static final Map<String, String> REMOVED_0_23 = Collections.emptyMap();
 
     private static final String REMOVED_0_17_WHY = "QQ 内核查询接口不再向客户端暴露";
 
@@ -53,13 +57,13 @@ final class Capabilities {
         return o;
     }
 
-    private static JSONArray array(String... names) { return new JSONArray(List.of(names)); }
+    private static JSONArray array(String... names) { return new JSONArray(Arrays.asList(names)); }
 
     /**
      * 会落到别人头上的动作：踢、禁言、删别人的文件、发公告、开全员通知之类。客户端据此要
      * 额外的授权，不许拿「普通写动作」的额度把这类事做掉。
      */
-    private static final List<String> MANAGE = List.of(
+    private static final List<String> MANAGE = Arrays.asList(
             "essence", "special_title", "invite", "group_file_delete", "group_file_rename",
             "group_file_move", "group_file_folder_delete", "group_file_folder_rename",
             "group_bulletin_publish", "group_bulletin_delete", "group_quit",
@@ -70,37 +74,43 @@ final class Capabilities {
      * 标准方法的参数说明。只写常用的那几个：客户端真正需要读的是下面
      * {@code internal} 动作的说明，标准方法照 Satori 规范走。
      */
-    private static final Map<String, String> STANDARD_PARAMS = Map.ofEntries(
-            Map.entry("message.create", "channel_id, content"),
-            Map.entry("message.get", "channel_id, message_id"),
-            Map.entry("message.list", "channel_id, next?, limit?, order?"),
-            Map.entry("message.delete", "channel_id, message_id"),
-            Map.entry("channel.get", "channel_id"),
-            Map.entry("channel.list", "guild_id, next?"),
-            Map.entry("channel.mute", "channel_id, duration（毫秒；0 解除）"),
-            Map.entry("channel.update", "channel_id, name?"),
-            Map.entry("guild.get", "guild_id"),
-            Map.entry("guild.list", "next?"),
-            Map.entry("guild.member.get", "guild_id, user_id"),
-            Map.entry("guild.member.list", "guild_id, next?"),
-            Map.entry("guild.member.kick", "guild_id, user_id, permanent?"),
-            Map.entry("guild.member.mute", "guild_id, user_id, duration（毫秒）"),
-            Map.entry("guild.member.role.set", "guild_id, user_id, role_id"),
-            Map.entry("guild.member.role.unset", "guild_id, user_id, role_id"),
-            Map.entry("guild.member.role.list", "guild_id, user_id"),
-            Map.entry("guild.role.list", "guild_id, next?"),
-            Map.entry("reaction.create", "channel_id, message_id, emoji_id"),
-            Map.entry("reaction.delete", "channel_id, message_id, emoji_id, user_id?"),
-            Map.entry("reaction.list", "channel_id, message_id, emoji_id?, next?"),
-            Map.entry("user.get", "user_id"),
-            Map.entry("friend.list", "next?"),
-            Map.entry("friend.delete", "user_id"),
-            Map.entry("friend.approve", "message_id, approve"),
-            Map.entry("guild.approve", "message_id, approve, comment?"),
-            Map.entry("guild.member.approve", "message_id, approve, comment?"),
-            Map.entry("upload.create", "type, filename?（multipart 上传）"),
-            Map.entry("user.channel.create", "user_id, guild_id?"),
-            Map.entry("login.get", "无参数"));
+    private static Map<String, String> params(String... kv) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) out.put(kv[i], kv[i + 1]);
+        return Collections.unmodifiableMap(out);
+    }
+
+    private static final Map<String, String> STANDARD_PARAMS = params(
+            "message.create", "channel_id, content",
+            "message.get", "channel_id, message_id",
+            "message.list", "channel_id, next?, limit?, order?",
+            "message.delete", "channel_id, message_id",
+            "channel.get", "channel_id",
+            "channel.list", "guild_id, next?",
+            "channel.mute", "channel_id, duration（毫秒；0 解除）",
+            "channel.update", "channel_id, name?",
+            "guild.get", "guild_id",
+            "guild.list", "next?",
+            "guild.member.get", "guild_id, user_id",
+            "guild.member.list", "guild_id, next?",
+            "guild.member.kick", "guild_id, user_id, permanent?",
+            "guild.member.mute", "guild_id, user_id, duration（毫秒）",
+            "guild.member.role.set", "guild_id, user_id, role_id",
+            "guild.member.role.unset", "guild_id, user_id, role_id",
+            "guild.member.role.list", "guild_id, user_id",
+            "guild.role.list", "guild_id, next?",
+            "reaction.create", "channel_id, message_id, emoji_id",
+            "reaction.delete", "channel_id, message_id, emoji_id, user_id?",
+            "reaction.list", "channel_id, message_id, emoji_id?, next?",
+            "user.get", "user_id",
+            "friend.list", "next?",
+            "friend.delete", "user_id",
+            "friend.approve", "message_id, approve",
+            "guild.approve", "message_id, approve, comment?",
+            "guild.member.approve", "message_id, approve, comment?",
+            "upload.create", "type, filename?（multipart 上传）",
+            "user.channel.create", "user_id, guild_id?",
+            "login.get", "无参数");
 
     /**
      * 机器可读的能力目录：一条一行，名字、读写/管理分类、参数说明、别名与「会不会改动
@@ -127,7 +137,7 @@ final class Capabilities {
         for (ExtraSvc.Spec spec : ExtraSvc.actions()) {
             String kind = !spec.write ? "read" : (MANAGE.contains(spec.name) ? "manage" : "write");
             out.put(catalogEntry(spec.name, kind, spec.params, spec.write,
-                    new JSONArray(List.of(spec.alias)), "QQ 内核扩展动作"));
+                    new JSONArray(Arrays.asList(spec.alias)), "QQ 内核扩展动作"));
         }
         return out;
     }
@@ -197,13 +207,13 @@ final class Capabilities {
     }
 
     /** 只读的内部动作（与 {@link #CORE_ACTIONS} 同一份名单的子集）。 */
-    private static final List<String> CORE_READ = List.of(
+    private static final List<String> CORE_READ = Arrays.asList(
             "get_forward", "reaction_summary", "title_display", "chat_screenshot",
             "message_search", "message_context", "voice_to_text", "request_list",
             "search_probe", "status", "version", "capabilities", "compat", "stealth");
 
     /** 核心内部动作的完整名单；目录、`actions` 与 {@link #declares} 共用。 */
-    private static final List<String> CORE_ACTIONS = List.of(
+    private static final List<String> CORE_ACTIONS = Arrays.asList(
             "poke", "invite", "reaction_clear", "reaction_summary",
             "card", "special_title", "title_display", "honor_display", "sign", "essence",
             "dice", "rps", "get_forward", "chat_screenshot", "message_search", "message_context",
@@ -266,7 +276,9 @@ final class Capabilities {
                 .put("compat", "force?")
                 .put("stealth", "无参数；返回 maps / threads / env / files / native 五段");
         JSONArray reads = new JSONArray(CORE_READ);
-        JSONArray writes = new JSONArray(CORE_ACTIONS.stream().filter(n -> !CORE_READ.contains(n)).toList());
+        List<String> writeActions = new ArrayList<>();
+        for (String name : CORE_ACTIONS) if (!CORE_READ.contains(name)) writeActions.add(name);
+        JSONArray writes = new JSONArray(writeActions);
         // 0.29.0 起的扩展动作来自 ExtraSvc 的注册表，目录由它生成，不手抄第二份。
         for (ExtraSvc.Spec spec : ExtraSvc.actions()) {
             actions.put(spec.name);

@@ -28,10 +28,20 @@ public final class Reflect {
 
     private Reflect() {}
 
-    /** 每个 Class 一份缓存；ClassValue 不持有 ClassLoader，卸载类时自动释放。 */
-    private static final ClassValue<ClassCache> CACHE = new ClassValue<ClassCache>() {
-        @Override protected ClassCache computeValue(Class<?> type) { return new ClassCache(type); }
-    };
+    /**
+     * 每个 Class 一份缓存。不能用 {@code java.lang.ClassValue}：它是 Android 14（API 34）才有的
+     * API，minSdk 26 的设备加载到这个类就会 NoClassDefFoundError（0.60.0-0.62.4 的线上事故）。
+     * QQ 的类在进程生命周期内不会卸载，用 ConcurrentHashMap 足够，且热路径仍是一次查表。
+     */
+    private static final ConcurrentHashMap<Class<?>, ClassCache> CACHE = new ConcurrentHashMap<>();
+
+    private static ClassCache cache(Class<?> type) {
+        ClassCache c = CACHE.get(type);
+        if (c != null) return c;
+        ClassCache fresh = new ClassCache(type);
+        ClassCache raced = CACHE.putIfAbsent(type, fresh);
+        return raced == null ? fresh : raced;
+    }
 
     private static final class ClassCache {
         final Class<?> type;
@@ -152,7 +162,7 @@ public final class Reflect {
     }
 
     private static Constructor<?> findConstructor(Class<?> clazz, Class<?>[] actual) {
-        ClassCache cache = CACHE.get(clazz);
+        ClassCache cache = cache(clazz);
         CtorKey key = new CtorKey(actual);
         Object cached = cache.ctors.get(key);
         if (cached != null) return cached == MISSING ? null : (Constructor<?>) cached;
@@ -261,7 +271,7 @@ public final class Reflect {
 
     /** Field lookup using the per-Class cache; returns null instead of throwing when absent. */
     public static Field findFieldOrNull(Class<?> clazz, String fieldName) {
-        return CACHE.get(clazz).field(fieldName);
+        return cache(clazz).field(fieldName);
     }
 
     public static Field findField(Class<?> clazz, String fieldName) {
@@ -343,7 +353,7 @@ public final class Reflect {
      * static ones with the same shape.
      */
     private static Method resolve(Class<?> clazz, String name, Class<?>[] actual, boolean staticOnly) {
-        ClassCache cache = CACHE.get(clazz);
+        ClassCache cache = cache(clazz);
         if (actual.length == 0) {
             ConcurrentHashMap<String, Object> zero = staticOnly ? cache.methods0Static : cache.methods0;
             Object cached0 = zero.get(name);

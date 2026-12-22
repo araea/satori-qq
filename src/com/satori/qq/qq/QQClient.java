@@ -2265,7 +2265,7 @@ public final class QQClient {
                 Object te = ref.get(e, "textElement");
                 String c = Ref.asStr(ref.get(te, "content"));
                 sb.append(" textLen=").append(c.length());
-                int atType = ref.asInt(ref.get(te, "atType"));
+                int atType = Ref.asInt(ref.get(te, "atType"));
                 if (atType != 0) {
                     // 真 @ 靠 atNtUid：缺了它，客户端只会把这一段画成普通文字。
                     sb.append(" atType=").append(atType)
@@ -2318,7 +2318,7 @@ public final class QQClient {
                 Object te = ref.get(e, "textElement");
                 String c = Ref.asStr(ref.get(te, "content"));
                 sb.append(" textLen=").append(c.length());
-                int atType = ref.asInt(ref.get(te, "atType"));
+                int atType = Ref.asInt(ref.get(te, "atType"));
                 if (atType != 0) {
                     // 真 @ 靠 atNtUid：缺了它，客户端只会把这一段画成普通文字。
                     sb.append(" atType=").append(atType)

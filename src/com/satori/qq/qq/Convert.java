@@ -392,7 +392,7 @@ public final class Convert {
     public JSONObject recordToEvent(Object rec, long selfUin) {
         rec = unwrapRecord(rec);
         if (rec == null) return null;
-        int chatType = ref.asInt(ref.get(rec, "chatType"));
+        int chatType = Ref.asInt(ref.get(rec, "chatType"));
         if (chatType != QQClient.CT_C2C && chatType != QQClient.CT_GROUP) return null;
 
         long msgId = ref.getLong(rec, "msgId");
@@ -499,7 +499,7 @@ public final class Convert {
         boolean gray = false;
         for (Object e : items) {
             if (e == null) continue;
-            int et = ref.asInt(ref.get(e, "elementType"));
+            int et = Ref.asInt(ref.get(e, "elementType"));
             if (et == 8) gray = true;
             else return false;
         }
@@ -581,7 +581,7 @@ public final class Convert {
         for (Object e : list) {
             if (e == null) continue;
             try {
-                int et = ref.asInt(ref.get(e, "elementType"));
+                int et = Ref.asInt(ref.get(e, "elementType"));
                 switch (et) {
                     case 1: { // text / at
                         Object t = null;
@@ -611,7 +611,7 @@ public final class Convert {
                     }
                     case 6: { // face
                         Object f = ref.get(e, "faceElement");
-                        int fid = ref.asInt(ref.get(f, "faceIndex"));
+                        int fid = Ref.asInt(ref.get(f, "faceIndex"));
                         seg(segs, "face", "id", String.valueOf(fid));
                         raw.append("[CQ:face,id=").append(fid).append("]");
                         break;
@@ -626,7 +626,7 @@ public final class Convert {
                         long size = Ref.asLong(ref.get(p, "fileSize"));
                         // picSubType 1 is a saved/custom sticker (「动画表情」); without it a
                         // sticker and a screenshot arrive as the same bare <img>.
-                        int picSubType = ref.asInt(ref.get(p, "picSubType"));
+                        int picSubType = Ref.asInt(ref.get(p, "picSubType"));
                         String summary = safeStr(p, "summary");
                         file = store.putResource("image", file, path, url, name, size);
                         attachResource(file, e, p, chatType, peerUid, msgId);
@@ -835,7 +835,7 @@ public final class Convert {
         if (!(elements instanceof List<?> items)) return null;
         for (Object e : items) {
             if (e == null) continue;
-            if (ref.asInt(ref.get(e, "elementType")) != 8) continue;
+            if (Ref.asInt(ref.get(e, "elementType")) != 8) continue;
             Object gray = ref.get(e, "grayTipElement");
             if (gray == null) continue;
             try {
@@ -852,7 +852,7 @@ public final class Convert {
     private JSONObject grayToNotice(Object gray, long selfUin, int chatType, long peerUin,
                                     long senderUin, String senderUid, long msgId, long msgSeq,
                                     long msgTime) throws Exception {
-        int sub = ref.asInt(ref.get(gray, "subElementType"));
+        int sub = Ref.asInt(ref.get(gray, "subElementType"));
         long time = msgTime > 0 ? msgTime : System.currentTimeMillis() / 1000;
         boolean group = chatType == QQClient.CT_GROUP;
         String jsonStr = "";
@@ -971,7 +971,7 @@ public final class Convert {
 
         Object ge = ref.get(gray, "groupElement");
         if (ge != null) {
-            int type = ref.asInt(ref.get(ge, "type"));
+            int type = Ref.asInt(ref.get(ge, "type"));
             String memberUid = Ref.asStr(ref.get(ge, "memberUid"));
             String adminUid = Ref.asStr(ref.get(ge, "adminUid"));
             Object shut = ref.get(ge, "shutUp");

@@ -1443,10 +1443,10 @@ public final class ExtraSvc {
 
         // 头衔/身份开关。内核写路径复用 QQClient 已核过的那两条。
         reg("identity_title_info", new String[]{"set_identity_title_info"}, true, "guild_id, show?",
-                (s, p) -> s.opJson(s.qq.setIdentityTitleInfo(groupOf(p), p.optBoolean("show", true))));
+                (s, p) -> opJson(s.qq.setIdentityTitleInfo(groupOf(p), p.optBoolean("show", true))));
 
         reg("identity_level_info", new String[]{"set_identity_level_info"}, true, "guild_id, show?",
-                (s, p) -> s.opJson(s.qq.setGroupIdentityLevelInfo(groupOf(p), p.optBoolean("show", true))));
+                (s, p) -> opJson(s.qq.setGroupIdentityLevelInfo(groupOf(p), p.optBoolean("show", true))));
 
         // --- 群身份实验动作：普通成员能不能从别的入口把文字送到“头衔”位置 ---
         // 读群身份的完整管理设置（等级名、各展示开关）。
@@ -1768,7 +1768,7 @@ public final class ExtraSvc {
                     for (int i = 0; a != null && i < a.length(); i++) uids.add(s.uidForUin(a.optString(i, "")));
                     Object map = s.ref.call(s.svc("buddy"), "getBuddyRemark", uids);
                     return new JSONObject().put("ok", true)
-                            .put("remark", s.mapJson(map));
+                            .put("remark", mapJson(map));
                 });
 
         // setBuddyRemark(RemarkParams, IOperateCallback)

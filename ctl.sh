@@ -57,7 +57,8 @@ probe() {
     fi
     [ -f "$CONF" ] && echo "config=$(b64 < "$CONF")"
     [ -f "$FLAG" ] && echo "enabled=$(cat "$FLAG")"
-    if pm path "$PKG" >/dev/null 2>&1; then echo installed=1; fi
+    installed=0
+    if pm path "$PKG" >/dev/null 2>&1; then installed=1; echo installed=1; fi
     pid=$(pidof "$PKG" | cut -d ' ' -f 1)
     echo "pid=$pid"
     if [ -n "$pid" ]; then
@@ -69,6 +70,7 @@ probe() {
     hz=
     port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
     host=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    # 本机默认地址只探测一次。否则服务冻结时每轮会重复等待 3 秒。
     [ -n "$host" ] || host=127.0.0.1
     for p in ${port:-3001} 3001; do
         [ -n "$pid" ] || break
@@ -77,6 +79,7 @@ probe() {
             case $h in
                 '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; hz=$h; break 2 ;;
             esac
+            [ "$host" = 127.0.0.1 ] && break
         done
         [ "$p" = 3001 ] && break
     done
@@ -87,7 +90,7 @@ probe() {
     else
         v=; c=
     fi
-    if [ -z "$v" ] && [ -n "$(pm path "$PKG" 2>/dev/null)" ]; then
+    if [ -z "$v" ] && [ "$installed" = 1 ]; then
         dump=$(dumpsys package "$PKG" 2>/dev/null)
         c=$(printf '%s\n' "$dump" | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -n 1)
         v=$(printf '%s\n' "$dump" | sed -n 's/^ *versionName=//p' | head -n 1)
@@ -100,7 +103,7 @@ probe() {
         if grep -q '^satori_qq ' "$f" 2>/dev/null; then echo zygisk=loaded; else echo zygisk=missing; fi
         break
     done
-    [ -f "$M/zygisk/arm64-v8a.so" ] && echo so=1
+    if [ -f "$M/zygisk/arm64-v8a.so" ]; then echo so=1; else echo so=0; fi
     [ -f "$STATE_DIR/stage" ] && echo "stage=$(b64 < "$STATE_DIR/stage")"
     # 端口没有响应时抓一小段模块日志：注入失败 / 启动异常 / 端口绑定失败一眼可分。
     if [ -z "$hz" ] && command -v logcat >/dev/null 2>&1; then

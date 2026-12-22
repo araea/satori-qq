@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#6750A4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#FEF7FF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#141218" media="(prefers-color-scheme: dark)">
   <title>知弦</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Crect x='18' y='18' width='72' height='72' rx='22' fill='%236750A4'/%3E%3Cpath fill='none' stroke='white' stroke-width='12.39' stroke-linecap='round' stroke-linejoin='round' d='M73.57 37.96C70.01 34.22 63.7 32.47 57.67 33.56C51.65 34.64 47.14 38.33 46.33 42.86C45.52 47.38 48.56 51.8 54 54C59.44 56.2 62.48 60.62 61.67 65.14C60.86 69.67 56.35 73.36 50.33 74.44C44.3 75.53 37.99 73.78 34.43 70.04'/%3E%3C/svg%3E">
@@ -13,6 +13,7 @@
   <style>
     /* Material 3 Expressive 令牌：知弦品牌紫（#6750A4）为种子色的浅 / 深双色角色。 */
     :root {
+      --brand: #5540a1; --brand-end: #7452be; --accent: #ffdbb4;
       --primary: #6750A4; --on-primary: #FFFFFF; --primary-container: #EADDFF; --on-primary-container: #21005D;
       --secondary: #625B71; --on-secondary: #FFFFFF; --secondary-container: #E8DEF8; --on-secondary-container: #1D192B;
       --tertiary: #7D5260; --on-tertiary: #FFFFFF; --tertiary-container: #FFD8E4; --on-tertiary-container: #31111D;
@@ -52,5 +53,33 @@
   </script>
   <script type="module" src="app.js"></script>
 </head>
-<body></body>
+<body>
+  <template id="signal">
+    <svg class="signal" viewBox="0 0 204 132" aria-hidden="true">
+      <path d="M2 101c37-13 43-53 70-37 26 15-20 58-27 33-5-19 49 1 72-32" fill="none" stroke="#e4d3ff" stroke-width="2.5" stroke-dasharray="5 7" stroke-linecap="round"/>
+      <g fill="none" stroke="#ccbdff" stroke-width="1.3" opacity=".45">
+        <ellipse cx="108" cy="68" rx="94" ry="35" transform="rotate(-27 108 68)"/>
+        <ellipse cx="108" cy="68" rx="94" ry="24" transform="rotate(-27 108 68)"/>
+      </g>
+      <g stroke-linejoin="round">
+        <path d="M67 51Q60 47 69 44L169 17Q174 16 171 23L139 113Q137 118 132 113L103 85 90 103 90 66Z" fill="#322071" opacity=".5" transform="translate(0 6)"/>
+        <path d="M91 64L165 21 136 76 93 104Q90 106 90 101Z" fill="#ad9dff"/>
+        <path d="M90 102L108 69 121 82 93 104Q90 106 90 102Z" fill="#8472d4"/>
+        <path d="M67 50Q60 46 69 43L168 16Q174 15 169 20L91 66Z" fill="#fff2dd"/>
+        <path d="M105 74L169 17Q174 15 171 23L139 112Q137 117 132 112Z" fill="#ffbb9a"/>
+        <path d="M105 74L168 18 111 80Z" fill="#ffdbbb"/>
+      </g>
+      <path fill="#ffe4aa" d="M49 16q1 12 13 13-12 1-13 13-1-12-13-13 12-1 13-13m124 64q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9"/>
+      <circle cx="70" cy="116" r="3.5" fill="#ffd6ae"/><circle cx="108" cy="18" r="3.2" fill="#cebeff"/>
+    </svg>
+  </template>
+  <p class="startup" role="status">正在打开管理页…</p>
+  <script>
+    // 老系统的 WebView 过旧或管理器未加载模块脚本时，给出可执行的恢复建议。
+    setTimeout(function () {
+      var el = document.querySelector('.startup');
+      if (el) el.textContent = '未能加载管理页。请更新 Android 系统 WebView，并从模块管理器重新打开。';
+    }, 5000);
+  </script>
+</body>
 </html>

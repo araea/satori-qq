@@ -165,6 +165,7 @@ final class Reactions {
         Object contact = qq.ref.neu(QQClient.CONTACT, r.chatType, r.peer(), "");
         long msgSeq = seqOf(r);
         String key = emojiKey(emojiRaw, emojiId);
+        Map<String, Long> baselineBefore = r.msgId == 0 ? null : counts.get(r.msgId);
         KernelAck ack = new KernelAck();
         qq.ref.call(msgService, "setMsgEmojiLikes", contact, msgSeq, key, emojiType(key), on,
                 ack.proxy(qq.ref, SET_CALLBACK, "onSetMsgEmojiLikes"));
@@ -174,7 +175,56 @@ final class Reactions {
             if (fetched != null) r.msgRecord = fetched;
         }
         remember(r, key, on);
+        emitOwnChange(r, key, on, baselineBefore);
         store.touchChannel(r.chatType, r.peerUin, r.peerUid);
+    }
+
+    /**
+     * 9.5.5 的 setMsgEmojiLikes 成功后不一定推 onMsgInfoListUpdate；本端自己做的表态按成功回执补发一次差量。
+     * 若内核在等待回调期间已经推过更新（counts 已变化），以内核那条为准，避免重复。
+     */
+    private void emitOwnChange(MsgStore.Rec r, String key, boolean on, Map<String, Long> baselineBefore) throws Exception {
+        if (r.msgId == 0) return;
+        Object rec = r.msgRecord == null ? null : Convert.unwrapRecord(r.msgRecord);
+        if (rec == null) return;
+        long kernelId = Ref.asLong(qq.ref.get(rec, "msgId"));
+        if (kernelId == 0) return;
+        Map<String, Long> tracked = counts.get(kernelId);
+        if (baselineBefore != null && tracked != null && !tracked.equals(baselineBefore)) return;
+        Map<String, Long> current = snapshot(rec);
+        Map<String, Long> previous;
+        Map<String, Long> target;
+        if (baselineBefore != null) {
+            previous = baselineBefore;
+            long beforeVal = previous.getOrDefault(key, 0L);
+            long curVal = current.getOrDefault(key, 0L);
+            if (curVal == beforeVal) {
+                target = new LinkedHashMap<>(previous);
+                long next = on ? beforeVal + 1 : Math.max(0, beforeVal - 1);
+                if (next == 0) target.remove(key);
+                else target.put(key, next);
+            } else {
+                target = current;
+            }
+        } else {
+            target = current;
+            if (current.isEmpty() || current.getOrDefault(key, 0L) == 0) {
+                target = new LinkedHashMap<>(current);
+                if (on) target.put(key, 1L);
+                else target.remove(key);
+            }
+            previous = new LinkedHashMap<>(target);
+            long after = target.getOrDefault(key, 0L);
+            if (on) {
+                long before = Math.max(0, after - 1);
+                if (before == 0) previous.remove(key);
+                else previous.put(key, before);
+            } else {
+                previous.put(key, after + 1);
+            }
+        }
+        counts.put(kernelId, target);
+        emitDiff(rec, previous, target);
     }
 
     private JSONObject list(MsgStore.Rec r, long emojiId, String emojiRaw, String cursor) throws Exception {
@@ -361,6 +411,10 @@ final class Reactions {
         Map<String, Long> current = snapshot(record);
         Map<String, Long> previous = counts.put(kernelId, current);
         if (previous == null) return;
+        emitDiff(record, previous, current);
+    }
+
+    private void emitDiff(Object record, Map<String, Long> previous, Map<String, Long> current) throws Exception {
         JSONObject ob = conv.recordToEvent(record, 0);
         if (ob == null || !"message".equals(ob.optString("post_type"))) return;
         Set<String> ids = new HashSet<>(previous.keySet());

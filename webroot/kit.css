@@ -242,10 +242,11 @@ summary { font-weight: 600; min-height: 48px; padding: 13px 0; }
 .filter + .filter { border-radius: 5px 24px 24px 5px; margin-left: 3px; }
 .filter[aria-pressed="true"] { color: var(--on-primary-container); background: var(--primary-container); }
 .data { padding: 5px 14px; }
-.diag-row { display: flex; align-items: baseline; border-bottom: 1px solid var(--surface-container-high); padding: 10px 0; font-size: .875rem; }
-.diag-row:last-child { border-bottom: 0; }
+.diag-row { display: flex; flex-wrap: wrap; align-items: baseline; padding: 10px 0; font-size: .875rem; }
+.diag-row:not([hidden]) ~ .diag-row { border-top: 1px solid var(--surface-container-high); }
 .diag-row dt { flex: 0 0 41%; font-weight: 600; margin-right: 8px; }
 .diag-row dd { flex: 1; min-width: 0; color: var(--on-surface-variant); }
+.diag-row .diag-detail { flex: 0 0 100%; margin-top: 6px; padding-left: 21px; font-size: .8125rem; user-select: text; }
 .marker { display: inline-block; width: 16px; margin-right: 5px; text-align: center; vertical-align: middle; line-height: 1; }
 .marker:empty::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-bottom: 2px; border-radius: 50%; background: var(--outline); }
 [data-tone="ok"] .marker::before { background: var(--success); }

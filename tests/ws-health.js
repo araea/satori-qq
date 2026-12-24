@@ -1,160 +1,68 @@
 'use strict';
 
-const crypto = require('crypto');
-const fs = require('fs');
-const http = require('http');
-const net = require('net');
+// 只检查 HTTP、当前登录、静态接口与 WebSocket 信令。报告仅含版本、状态和计数。
+const { SatoriClient } = require('./satori-client');
+const version = v => typeof v === 'string' && /^\d+(?:\.\d+)+$/.test(v) ? v : '';
+const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
 
-function loadToken() {
-  const paths = [
-    '/storage/emulated/0/Android/data/com.tencent.mobileqq/files/satori-qq.json',
-    '/storage/emulated/0/Android/data/com.tencent.mobileqq/files/satori-qq.json',
-  ];
-  for (const configPath of paths) {
-    try {
-      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (typeof config.token === 'string') return config.token;
-    } catch (_) {}
+async function probe(result) {
+  let client;
+  let stage = 'config';
+  try {
+    client = new SatoriClient({ captureEvents: false });
+    stage = 'http';
+    const [health, login] = await Promise.all([client.health(), client.call('login.get', {}, 5000)]);
+    const hz = health.json || {};
+    const account = login.json || {};
+    result.health_status = health.http_status;
+    result.login_status = login.http_status;
+    result.http = [200, 503].includes(health.http_status) && hz.name === 'satori-qq' && hz.listening === true
+      && login.http_status === 200 && typeof account.status === 'number';
+    result.online = health.http_status === 200 && hz.online === true && account.status === 1;
+    result.version = version(hz.version);
+    result.qq_version = version(hz.qq_version);
+    result.qq_version_code = count(hz.qq_version_code);
+    result.platform = account.platform === 'red' ? 'red' : '';
+    const audit = hz.compat || {};
+    const passed = count(audit.passed), total = count(audit.total), missing = count(audit.missing);
+    const ok = audit.ok === true && audit.error === undefined && total > 0 && passed === total && missing === 0;
+    result.compat = { ok, passed, total, missing };
+    if ([401, 403].includes(login.http_status)) return 'auth';
+    if (!result.http) return 'http';
+
+    stage = 'ready';
+    const ready = await client.connect(5000);
+    const peer = Array.isArray(ready.logins) && ready.logins[0];
+    result.ready = !!peer;
+    if (!result.ready) return 'ready';
+    result.online = result.online && peer.status === 1;
+    const id = account.user?.id;
+    result.login = account.adapter === 'satori-qq' && peer.adapter === account.adapter
+      && account.platform === 'red' && peer.platform === account.platform
+      && typeof id === 'string' && /^[1-9]\d*$/.test(id) && id === peer.user?.id && id === String(hz.self_id)
+      && (account.self_id == null || account.self_id === id) && (peer.self_id == null || peer.self_id === id);
+    stage = 'pong';
+    await client.pingPong();
+    result.pong = true;
+    if (!result.login) return 'identity';
+    if (!result.online) return 'offline';
+    if (!result.version || !result.qq_version || !result.qq_version_code) return 'version';
+    if (!ok) return 'compat';
+    return '';
+  } catch {
+    return stage;
+  } finally {
+    client?.close();
   }
-  return 'satori-qq-token';
 }
 
-const token = loadToken();
-const host = '127.0.0.1';
-const port = 3001;
-
-function post(path, body) {
-  return new Promise((resolve, reject) => {
-    const data = Buffer.from(JSON.stringify(body || {}));
-    const req = http.request({
-      host, port, path, method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': data.length,
-        'Authorization': `Bearer ${token}`,
-        'Satori-Platform': 'red',
-      },
-    }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try { json = JSON.parse(text); } catch (_) {}
-        resolve({ status: res.statusCode, json, text });
-      });
-    });
-    req.on('error', reject);
-    req.setTimeout(4000, () => { req.destroy(); reject(new Error('http timeout ' + path)); });
-    req.end(data);
-  });
-}
-
-function identify() {
-  return new Promise((resolve, reject) => {
-    const key = crypto.randomBytes(16).toString('base64');
-    const socket = net.createConnection({ host, port });
-    let buffer = Buffer.alloc(0);
-    let upgraded = false;
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error('ws identify timeout'));
-    }, 5000);
-
-    function frame(text) {
-      const payload = Buffer.from(text);
-      const mask = crypto.randomBytes(4);
-      const header = payload.length < 126
-        ? Buffer.from([0x81, 0x80 | payload.length])
-        : Buffer.from([0x81, 0xfe, payload.length >> 8, payload.length & 0xff]);
-      const masked = Buffer.alloc(payload.length);
-      for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i & 3];
-      return Buffer.concat([header, mask, masked]);
-    }
-
-    socket.on('connect', () => socket.write(
-      `GET /v1/events HTTP/1.1\r\nHost: ${host}:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
-      `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer ${token}\r\n\r\n`,
-    ));
-
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      if (!upgraded) {
-        const end = buffer.indexOf('\r\n\r\n');
-        if (end < 0) return;
-        const response = buffer.subarray(0, end).toString();
-        buffer = buffer.subarray(end + 4);
-        if (!response.startsWith('HTTP/1.1 101')) {
-          clearTimeout(timer);
-          socket.destroy();
-          reject(new Error(response.split('\r\n')[0]));
-          return;
-        }
-        upgraded = true;
-        socket.write(frame(JSON.stringify({ op: 3, body: { token } })));
-      }
-      while (buffer.length >= 2) {
-        let length = buffer[1] & 0x7f;
-        let offset = 2;
-        if (length === 126) {
-          if (buffer.length < 4) return;
-          length = buffer.readUInt16BE(2);
-          offset = 4;
-        } else if (length === 127) {
-          if (buffer.length < 10) return;
-          length = Number(buffer.readBigUInt64BE(2));
-          offset = 10;
-        }
-        if (buffer.length < offset + length) return;
-        const opcode = buffer[0] & 0x0f;
-        const payload = buffer.subarray(offset, offset + length);
-        buffer = buffer.subarray(offset + length);
-        if (opcode !== 1) continue;
-        try {
-          const message = JSON.parse(payload.toString());
-          if (message.op === 4) {
-            clearTimeout(timer);
-            socket.end();
-            resolve(message.body);
-            return;
-          }
-        } catch (_) {}
-      }
-    });
-    socket.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-}
-
-(async () => {
-  const login = await post('/v1/login.get', {});
-  const status = await post('/v1/internal/status', {});
-  const version = await post('/v1/internal/version', {});
-  const ready = await identify();
-  const loginJson = login.json || {};
-  const statusJson = status.json || {};
-  const versionJson = version.json || {};
-  const summary = {
-    satori: 'ok',
-    http: login.status === 200 && status.status === 200,
-    ready: Array.isArray(ready && ready.logins) && ready.logins.length > 0,
-    online: loginJson.status === 1 || !!statusJson.online,
-    version: versionJson.version || loginJson.adapter || '',
-    platform: (ready.logins && ready.logins[0] && ready.logins[0].platform) || loginJson.platform || '',
-    login: !!(loginJson.user && loginJson.user.id),
-  };
-  if (statusJson.fekit_attach && statusJson.fekit_attach.enabled) {
-    summary.fekit_attach = statusJson.fekit_attach;
-  }
-  if (statusJson.env_report) summary.env_report = statusJson.env_report;
-  if (statusJson.outbound_guard) {
-    summary.outbound_guard = statusJson.outbound_guard;
-    summary.online_since_epoch_ms = statusJson.online_since_epoch_ms || 0;
+const summary = { satori: 'error', http: false, online: false, ready: false, pong: false, login: false, compat: null };
+probe(summary).then(error => {
+  if (error) {
+    summary.error = error;
+    process.exitCode = { config: 2, http: 3, auth: 4, compat: 7 }[error] || 1;
+  } else {
+    summary.satori = 'ok';
   }
   console.log(JSON.stringify(summary));
-})().catch((error) => {
-  console.error(`Satori health error: ${error.message}`);
-  process.exitCode = 1;
 });

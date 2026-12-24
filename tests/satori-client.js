@@ -9,6 +9,7 @@
  */
 
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
@@ -26,6 +27,7 @@ const OP_IDENTIFY = 3;
 const OP_READY = 4;
 
 function loadToken() {
+  if (process.env.SATORI_TOKEN !== undefined) return process.env.SATORI_TOKEN;
   for (const p of CONFIG_PATHS) {
     try {
       const cfg = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -36,6 +38,12 @@ function loadToken() {
 }
 
 function loadPort() {
+  if (process.env.SATORI_PORT || process.env.SATORI_ENDPOINT) {
+    const port = process.env.SATORI_PORT
+      || /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/?$/.exec(process.env.SATORI_ENDPOINT)?.[1];
+    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error('invalid local Satori endpoint');
+    return Number(port);
+  }
   for (const p of CONFIG_PATHS) {
     try {
       const cfg = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -61,12 +69,15 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-class SatoriClient {
+class SatoriClient extends EventEmitter {
   constructor(options = {}) {
+    super();
     this.host = options.host || '127.0.0.1';
     this.port = options.port || loadPort();
     this.token = options.token !== undefined ? options.token : loadToken();
+    if (/[^!-~]/.test(this.token)) throw new Error('invalid Satori token');
     this.identifyBody = options.identifyBody || null;
+    this.captureEvents = options.captureEvents !== false;
     this.events = [];
     this.eventHandlers = [];
     this.ready = null;
@@ -82,20 +93,32 @@ class SatoriClient {
   async connect(timeoutMs = 10000) {
     await this.upgrade(timeoutMs);
     const identify = { op: OP_IDENTIFY, body: Object.assign({ token: this.token }, this.identifyBody || {}) };
-    this.write(JSON.stringify(identify));
-    const deadline = Date.now() + timeoutMs;
-    while (!this.ready) {
-      if (this.closed) throw new Error('connection closed before READY');
-      if (Date.now() > deadline) throw new Error('READY timeout');
-      await delay(50);
-    }
+    await this.exchange(identify, 'READY', timeoutMs);
     return this.ready;
+  }
+
+  /** 先订阅再发出信令，断开或超时后释放定时器和监听器。 */
+  exchange(frame, signal, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new Error('connection closed'));
+      const finish = err => {
+        clearTimeout(timer);
+        this.off(signal, received);
+        this.socket.off('close', closed);
+        if (err) reject(err); else resolve();
+      };
+      const received = () => finish();
+      const closed = () => finish(new Error('connection closed before ' + signal));
+      const timer = setTimeout(() => finish(new Error(signal + ' timeout')), timeoutMs);
+      this.once(signal, received);
+      this.socket.once('close', closed);
+      this.write(JSON.stringify(frame));
+    });
   }
 
   upgrade(timeoutMs) {
     return new Promise((resolve, reject) => {
       const key = crypto.randomBytes(16).toString('base64');
-      const query = this.token ? '?access_token=' + encodeURIComponent(this.token) : '';
       const socket = net.createConnection({ host: this.host, port: this.port });
       this.socket = socket;
       const timer = setTimeout(() => {
@@ -104,13 +127,12 @@ class SatoriClient {
       }, timeoutMs);
       socket.on('connect', () => {
         socket.write(
-          'GET /v1/events' + query + ' HTTP/1.1\r\n' +
+          'GET /v1/events HTTP/1.1\r\n' +
           'Host: ' + this.host + ':' + this.port + '\r\n' +
           'Upgrade: websocket\r\n' +
           'Connection: Upgrade\r\n' +
           'Sec-WebSocket-Key: ' + key + '\r\n' +
-          'Sec-WebSocket-Version: 13\r\n' +
-          'Authorization: Bearer ' + this.token + '\r\n\r\n');
+          'Sec-WebSocket-Version: 13\r\n\r\n');
       });
       socket.on('data', (chunk) => {
         this.buffer = Buffer.concat([this.buffer, chunk]);
@@ -133,6 +155,8 @@ class SatoriClient {
       });
       socket.on('error', (error) => { clearTimeout(timer); this.closed = true; reject(error); });
       socket.on('close', () => {
+        clearTimeout(timer);
+        if (!this.upgraded) reject(new Error('connection closed before upgrade'));
         this.closed = true;
         for (const h of this.eventHandlers) {
           if (h.onClose) h.onClose();
@@ -178,8 +202,10 @@ class SatoriClient {
     if (opcode !== 0x1) return;
     let message;
     try { message = JSON.parse(payload.toString('utf8')); } catch (_) { return; }
-    if (message.op === OP_READY) { this.ready = message.body || {}; return; }
-    if (message.op !== OP_EVENT) return;
+    if (!message) return;
+    if (message.op === OP_READY) { this.ready = message.body || {}; this.emit('READY'); return; }
+    if (message.op === OP_PONG) { this.emit('PONG'); return; }
+    if (message.op !== OP_EVENT || !this.captureEvents) return;
     const body = message.body || {};
     this.events.push(body);
     for (const handler of this.eventHandlers) {
@@ -196,24 +222,32 @@ class SatoriClient {
 
   onEvent(handler) { this.eventHandlers.push(handler); }
 
-  /** 动作走 HTTP。返回响应体（含 status/retcode/data）。 */
-  call(action, params = {}, timeoutMs = 20000) {
+  health(timeoutMs = 5000) {
+    return this.request('GET', '/healthz', {}, null, timeoutMs);
+  }
+
+  /** 媒体发送可能等待 45 秒确认，留出上传与调度的余量。 */
+  call(action, params = {}, timeoutMs = action === 'message.create' ? 65000 : 20000) {
     const body = Buffer.from(JSON.stringify(params || {}));
     const headers = {
       'Content-Type': 'application/json',
       'Content-Length': body.length,
-      'Authorization': 'Bearer ' + this.token,
       'Satori-Platform': 'red',
     };
-    if (this.token) headers['Satori-Platform-Token'] = this.token;
+    if (this.token) {
+      headers.Authorization = 'Bearer ' + this.token;
+      headers['Satori-Platform-Token'] = this.token;
+    }
     const login = (this.ready && Array.isArray(this.ready.logins) && this.ready.logins[0]) || null;
     if (login && login.user && login.user.id) headers['Satori-User-ID'] = String(login.user.id);
+    return this.request('POST', '/v1/' + action, headers, body, timeoutMs);
+  }
+
+  request(method, path, headers, body, timeoutMs) {
     return new Promise((resolve, reject) => {
-      const req = http.request({
-        host: this.host, port: this.port,
-        path: '/v1/' + action, method: 'POST', headers,
-      }, (res) => {
+      const req = http.request({ host: this.host, port: this.port, path, method, headers }, (res) => {
         const chunks = [];
+        res.on('error', reject);
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
@@ -223,14 +257,14 @@ class SatoriClient {
         });
       });
       req.on('error', reject);
-      req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error('http timeout ' + action)); });
+      req.setTimeout(timeoutMs, () => { req.destroy(); reject(new Error('http timeout ' + path)); });
       req.end(body);
     });
   }
 
   /** call 的严格版本：HTTP 200 才算成功。失败响应体是 {"message":"..."}。 */
-  async callOk(action, params = {}) {
-    const res = await this.call(action, params);
+  async callOk(action, params = {}, timeoutMs) {
+    const res = await this.call(action, params, timeoutMs);
     if (res.http_status !== 200) {
       throw new Error(action + ' -> ' + res.http_status + ' ' + (res.json?.message || res.text));
     }
@@ -264,6 +298,7 @@ class SatoriClient {
   }
 
   ping() { this.write(JSON.stringify({ op: OP_PING })); }
+  pingPong(timeoutMs = 5000) { return this.exchange({ op: OP_PING }, 'PONG', timeoutMs); }
 
   close() {
     if (this.closed) return;
@@ -275,8 +310,13 @@ class SatoriClient {
 
 async function connect(options) {
   const client = new SatoriClient(options);
-  await client.connect();
-  return client;
+  try {
+    await client.connect();
+    return client;
+  } catch (err) {
+    client.close();
+    throw err;
+  }
 }
 
 module.exports = { SatoriClient, connect, loadToken, loadPort, delay };

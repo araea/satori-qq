@@ -19,7 +19,8 @@ const health = {
   version, connections: 2, online: true, listening: true, self_id: '123456789',
   online_since_epoch_ms: Date.now() - 8192000, session: 'ready/NT', notice: 'posted=yes',
   wakelock: 'cpu=held/wifi=held', config_status: 'module', config_revision: 5,
-  android: '11 (API 30)', compat: { passed: 58, total: 58 }, online_detail: { reason: 'ready' },
+  android: '11 (API 30)', compat: { ok: true, passed: 383, total: 383, missing: 0 }, online_detail: { reason: 'ready' },
+  qq_upgrade: { from: '9.5.0', from_code: 17430, to: '9.5.5', to_code: 17558 },
 };
 const status = {
   version: version.slice(1), send: { state: 'ready', sent: 28, media: 3, last_age_ms: 56000, last_ok: true },
@@ -36,7 +37,7 @@ function sample() {
     status: b64(status),
   };
   return {
-    ...base, qq_version: '9.5.0', qq_version_code: 17430, guard: b64({ mode: 'ARMED', running: true }),
+    ...base, qq_version: '9.5.5', qq_version_code: 17558, guard: b64({ mode: 'ARMED', running: true }),
     config: b64(config), health_port: port, stage: b64('pid=2026\nstep=running'), health: b64(health),
   };
 }
@@ -273,6 +274,61 @@ async function run(page, url) {
   assert.equal(await page.$eval('.card.boot', el => el.hidden), false);
   await go('overview');
   const original = sample();
+  if (!wx) {
+    const row = label => page.$$eval('.diag-row', (rows, label) => {
+      const r = rows.find(x => x.firstChild.textContent === label);
+      return [r.dataset.tone, ...Array.from(r.querySelectorAll('dd'), e => e.textContent)];
+    }, label);
+    const probe = changes => refresh({ ...original, health: b64({ ...health, ...changes }) });
+    await refresh(original);
+    await go('diagnostics');
+    assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.0 → 9.5.5（17558）']);
+    assert.deepEqual(await row('内核接口'), ['ok', '383 / 383 通过']);
+    assert.equal(await read('.filter:last-child'), '需关注 0');
+    await probe({ qq_version: '9.5.0', qq_version_code: 17430 });
+    assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.0（17430）']);
+    await probe({ qq_version: '9.5.5', qq_version_code: 17559 });
+    assert.deepEqual(await row('QQ 版本'), ['neutral', '9.5.5（17559） · 未验证']);
+    await probe({ qq_version: '9.6.0', qq_version_code: 17558 });
+    assert.equal((await row('QQ 版本'))[0], 'neutral');
+    await probe({ qq_upgrade: { from: '9.5.5', from_code: 17550, to: '9.5.5', to_code: 17558 } });
+    assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.5（17550 → 17558）']);
+    for (const changes of [{ passed: 0, total: 0 }, { passed: 384 }, { ok: false },
+      { missing: 1 }, { missing: -1 }, { passed: '383' }, { passed: 382.5 }]) {
+      await probe({ compat: { ...health.compat, ...changes } });
+      assert.deepEqual(await row('内核接口'), ['warn', '自检结果不完整']);
+    }
+    await probe({ compat: { error: 'private-' + token } });
+    assert.equal((await row('内核接口'))[0], 'error');
+    await click('.diagnostics .btn.tonal');
+    assert.ok(await page.evaluate(t => copied.includes('自检异常') && !copied.includes(t), token));
+    await probe({ compat: { ok: false, passed: 382, total: 383, missing: 2, first_missing: 'IKernelGroupService.reqToJoinGroup' } });
+    assert.equal(await read('.filter:last-child'), '需关注 1');
+    await click('.filter:last-child');
+    assert.equal(await page.$$eval('.diag-row:not([hidden])', rows => rows.length), 1);
+    assert.deepEqual(await row('内核接口'), ['warn', '1 项未通过 · 群组', 'IKernelGroupService.reqToJoinGroup']);
+    await checkLayout();
+    if (process.env.SHOTS) await page.waitForSelector('.snackbar', { hidden: true });
+    await screen('compat-gap');
+    await click('.diagnostics .btn.tonal');
+    assert.ok(await page.evaluate(() => copied.includes('IKernelGroupService.reqToJoinGroup')));
+    await click('.filter:first-child');
+    await refresh({ ...original, update: 1, update_version: version, health: b64({ ...health, version: '0.62.5' }) });
+    assert.deepEqual(await row('内核接口'), ['ok', '383 / 383 通过']);
+    assert.equal(await read('.bar .version'), 'v0.62.5');
+    assert.equal(await read('.filter:last-child'), '需关注 1');
+    assert.deepEqual(await row('已安装的模块'), ['warn', version + ' · 待重启手机']);
+    await go('overview');
+    const waiting = { online: false, online_detail: { reason: 'session-missing' } };
+    await probe(waiting);
+    assert.ok(!(await read('.hero')).includes('尚未验证'));
+    await probe({ ...waiting, qq_version_code: 17559 });
+    assert.match(await read('.hero'), /17559.*尚未验证/);
+    await refresh({ ...original, update: 1, update_version: version, health: b64({ ...health, ...waiting }) });
+    assert.match(await read('.hero'), /重启手机/);
+    assert.ok(!(await read('.hero')).includes('重新启动 QQ'));
+    console.log('QQ 构建、自检缺项、同名升级、待重启与报告脱敏通过');
+  }
   const down = { ...original, pid: 0, http: 0, health: '', status: '', meta: '', kernel_log: b64('private-' + token) };
   await refresh(down);
   assert.match(await read('.hero h2'), /没有在运行/);

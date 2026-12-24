@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import com.satori.qq.L;
+import com.satori.qq.xp.Reflect;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -852,7 +853,7 @@ public final class Media {
             Object app = ref.callS("mqq.app.MobileQQ", "getMobileQQ");
             if (app == null) return "";
             Object runtime = null;
-            try { runtime = ref.call(app, "peekAppRuntime"); } catch (Throwable ignore) {}
+            try { runtime = Reflect.callOptionalMethod0(app, "peekAppRuntime"); } catch (Throwable ignore) {}
             if (runtime == null) {
                 try { runtime = ref.call(app, "waitAppRuntime", new Object[]{null}); }
                 catch (Throwable ignore) {}

@@ -130,7 +130,7 @@ function diagnostics(report) {
     filters, list, empty, note('报告不含令牌、账号、消息内容或原始日志。'));
   return { el, set(values) {
     count = 0;
-    values.forEach(({ label, value, tone }, i) => {
+    values.forEach(({ label, value, tone, detail }, i) => {
       if (!rows[i]) {
         rows[i] = h('div', { class: 'diag-row' }, h('dt', {}, h('span', { class: 'marker' }), label), h('dd'));
         list.append(rows[i]);
@@ -150,7 +150,11 @@ function diagnostics(report) {
           marker.removeAttribute('aria-label');
         }
       }
-      setText(row.lastChild, String(value || '—'));
+      setText(row.children[1], String(value || '—'));
+      if (detail) {
+        if (!row.children[2]) row.append(h('dd', { class: 'diag-detail mono' }));
+        setText(row.children[2], detail);
+      } else if (row.children[2]) row.children[2].remove();
       if (row.problem) count++;
     });
     setText(all.lastChild, '全部 ' + rows.length);

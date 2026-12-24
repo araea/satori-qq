@@ -3,8 +3,8 @@ import { ctl, fromB64, toB64, parseJson, snack, confirmDialog, copy, duration } 
 import { dashboard } from './dashboard.js';
 
 const DEFAULT_PORT = 3001;
-/** 本模块点名的 QQ 内核接口面构建号；桥接未就绪时用来提示「可能随 QQ 更新变化」。 */
-const SUPPORTED_QQ_CODE = 17430;
+// 精确匹配版本和构建号。其他构建单独标识，是否有接口缺失看本机自检。
+const VERIFIED_QQ = { 17430: '9.5.0', 17558: '9.5.5' };
 /** 管理页能改的开关：键、标题、说明。其余键（高级选项）保存时原样保留。 */
 const SWITCHES = [
   ['manual_self_messages', '投递手动发送的消息', '以 qq-client:账号 的身份投递手机上发出的消息。'],
@@ -56,8 +56,47 @@ const cfg = () => S.config || {};
 const port = () => (Number.isInteger(cfg().port) ? cfg().port : DEFAULT_PORT);
 const revision = () => Number(cfg().revision) || 0;
 const detail = () => (S.health && S.health.online_detail) || {};
-const qqCode = () => Number((S.health && S.health.qq_version_code) || (S.d && S.d.qqCode)) || 0;
-const qqMismatch = () => qqCode() > 0 && qqCode() !== SUPPORTED_QQ_CODE;
+function qqBuild() {
+  const hz = S.health || {}, d = S.d || {};
+  const name = hz.qq_version || d.qqVersion || '';
+  const code = Number(hz.qq_version_code || (name === d.qqVersion && d.qqCode)) || 0;
+  const verified = !!name && VERIFIED_QQ[code] === name;
+  const label = name ? name + (code ? `（${code}）` : '') : d.installed ? '已安装' : '未知';
+  return { name, code, verified, label };
+}
+
+function clientRow() {
+  const { name, code, verified, label } = qqBuild();
+  if (S.d && !S.d.installed && !name) return { value: '未安装', tone: 'neutral' };
+  if (!verified) return { value: label + (name && code ? ' · 未验证' : ''), tone: 'neutral' };
+  const change = S.health && S.health.qq_upgrade;
+  let value = label;
+  if (change && change.to === name && change.to_code === code && /^\d+(\.\d+)+$/.test(change.from)) {
+    if (change.from !== name) value = `${change.from} → ${label}`;
+    else if (Number.isSafeInteger(change.from_code) && change.from_code > 0 && change.from_code !== code)
+      value = `${name}（${change.from_code} → ${code}）`;
+  }
+  return { value, tone: 'ok' };
+}
+
+function compatRow(c, shared) {
+  if (!c) return { value: S.health ? '待检查' : '—', tone: 'neutral' };
+  if (c.error) return { value: shared ? '自检异常' : `自检异常 · ${String(c.error).slice(0, 120)}`, tone: 'error' };
+  const { passed, total, missing, ok } = c;
+  if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(passed) || passed < 0 || passed > total
+      || typeof ok !== 'boolean' || ok !== (passed === total)
+      || !Number.isSafeInteger(missing) || missing < 0 || ok !== (missing === 0)) {
+    return { value: '自检结果不完整', tone: 'warn' };
+  }
+  if (ok) return { value: `${passed} / ${total} 通过`, tone: 'ok' };
+  // 一个结构体可缺少多个字段。单列未通过的检查数，避免把字段数误作检查数。
+  const first = typeof c.first_missing === 'string' && /^[A-Za-z_$][\w.$]{0,159}$/.test(c.first_missing)
+    ? c.first_missing.replace(/^com\.tencent\.qqnt\.kernel(public)?\.nativeinterface\./, '') : '';
+  const area = /^IKernel(\w+?)(Service|Listener)\./.exec(first);
+  const topic = area && { Msg: '消息', Group: '群组', Buddy: '好友', Profile: '资料',
+    Search: '搜索', RichMedia: '文件与媒体', RecentContact: '最近会话' }[area[1]];
+  return { value: `${total - passed} 项未通过` + (topic ? ` · ${topic}` : ''), detail: first, tone: 'warn' };
+}
 
 function stageInfo() {
   const text = S.stage || '';
@@ -144,8 +183,8 @@ async function stopQQ() {
 const copyDiagAction = { label: '复制诊断', icon: 'copy', kind: 'tonal', run: () => copy(report(), '诊断报告') };
 
 function bridgeDetail(reason) {
-  const hz = S.health || {};
-  const version = `${hz.qq_version || S.d.qqVersion || '未知'}${qqCode() ? `（${qqCode()}）` : ''}`;
+  const { code, verified, label } = qqBuild();
+  if (S.d.updatePending) return '新模块还未生效。请先重启手机，再打开 QQ 查看连接状态。';
   if (reason === 'msg-service-missing') {
     return 'QQ 内核会话已经拿到，但消息服务还没有返回。通常是在 QQ 启动过程中，稍等片刻或重新启动 QQ 即可。';
   }
@@ -153,10 +192,10 @@ function bridgeDetail(reason) {
     const err = detail().listener_error ? `现场：${String(detail().listener_error).slice(0, 120)}。` : '';
     return `QQ 内核会话已经拿到，但消息监听还没有挂上。${err}重新启动 QQ 通常可以恢复；若反复出现，请复制诊断报告反馈。`;
   }
-  if (qqMismatch()) {
-    return `知弦已注入并监听端口，但还没拿到 QQ ${version} 的 NT 会话。当前模块按 QQ 9.5.0（17430）适配，QQ 更新后内核入口可能变化；请先重新启动 QQ，仍无恢复就复制诊断报告反馈。`;
+  if (code && !verified) {
+    return `QQ ${label} 尚未验证。请重新启动 QQ，若仍无法取得内核会话，请复制诊断报告反馈。`;
   }
-  return `知弦已注入并监听端口，但还没拿到 QQ ${version} 的 NT 会话。重新启动 QQ 通常可以恢复；若 QQ 刚升级，可能需要等待模块适配。`;
+  return `正在等待 QQ ${label} 的内核会话。若长时间没有连接，请重新启动 QQ。`;
 }
 
 function heroLine() {
@@ -232,7 +271,7 @@ function heroLine() {
     case 'bridge-wait': return {
       tone: 'error', title: '内核通道未就绪',
       detail: bridgeDetail(detail().reason || 'session-missing'),
-      actions: [restart, copyDiagAction],
+      actions: S.d.updatePending ? [copyDiagAction] : [restart, copyDiagAction],
     };
     case 'identifying': return {
       tone: 'warning', title: '正在识别账号',
@@ -281,8 +320,8 @@ function guardText() {
 }
 
 const REASON_LABEL = {
-  ready: '正常（ready）',
-  'ready-nt': '正常（ready-nt 交叉核对）',
+  ready: '正常',
+  'ready-nt': '正常（内核已确认）',
   'session-missing': '内核会话未取得（session-missing）',
   'msg-service-missing': '消息服务未返回（msg-service-missing）',
   'listener-missing': '消息监听未挂上（listener-missing）',
@@ -328,9 +367,9 @@ function diagnosticRows(shared = false) {
   const hz = S.health;
   const dd = S.d;
   let module = !dd ? '未知' : !dd.module ? '未安装' : dd.version || '已安装';
-  if (dd && dd.updateVersion) module += `（${dd.updateVersion} 待重启手机）`;
-  let running = !dd ? '未知' : !dd.enabled ? '已关闭' : '未连接', compat = '—', notice, wake = '—', failures = '—', sessionErrors = '—';
-  let compatTone = 'neutral', noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
+  if (dd && dd.updateVersion) module = `${dd.updateVersion} · 待重启手机`;
+  let running = !dd ? '未知' : !dd.enabled ? '已关闭' : '未连接', notice, wake = '—', failures = '—', sessionErrors = '—';
+  let noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
   let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral';
   let zygisk = '—', zygiskTone = 'neutral';
   let loader = (hz && hz.loader) ? String(hz.loader) : '—', loaderTone = 'neutral';
@@ -359,12 +398,7 @@ function diagnosticRows(shared = false) {
   }
   if (hz) {
     running = hz.version || '未知';
-    if (dd && dd.version && dd.version !== hz.version) running += '（与已安装的模块不同，重启手机后更新）';
-    const c = hz.compat;
-    if (!c) { compat = '待检查'; compatTone = 'neutral'; }
-    else if (c.error) { compat = `自检异常：${String(c.error).slice(0, 120)}`; compatTone = 'error'; }
-    else if (typeof c.passed !== 'number' || typeof c.total !== 'number') { compat = '自检结果不完整'; compatTone = 'warn'; }
-    else { compat = `${c.passed} / ${c.total}${c.passed >= c.total ? '，全部可用' : `，缺 ${c.total - c.passed} 项`}`; compatTone = c.passed >= c.total ? 'ok' : 'warn'; }
+    if (dd && !dd.updateVersion && dd.version && dd.version !== hz.version) running += ' · 重启手机后更新';
     const ni = noticeInfo(hz);
     notice = ni.value; noticeTone = ni.tone;
     const wk = String(hz.wakelock || '');
@@ -390,18 +424,14 @@ function diagnosticRows(shared = false) {
   const guardTone = !g ? 'neutral' : g.mode === 'ARMED' ? (g.running ? 'ok' : 'warn') : 'neutral';
   const source = !hz ? '—' : { module: `管理页（第 ${hz.config_revision} 版）`, default: '默认值', 'module-invalid': 'config.json 无效' }[hz.config_status]
     || String(hz.config_status || '—').replace(/^file:/, '文件 ');
-  const version = (dd && dd.qqVersion) || (hz && hz.qq_version);
-  const build = (dd && dd.qqCode) || (hz && hz.qq_version_code);
-  const client = !dd ? '未知' : version ? `${version}${build ? `（${build}）` : ''}` : (dd.installed ? '已安装' : '未安装');
-  const versionTone = qqMismatch() ? 'warn' : version ? 'ok' : 'neutral';
   const android = (hz && hz.android) ? String(hz.android) : '—';
   const moduleTone = !dd ? 'neutral' : dd.module ? (dd.updateVersion ? 'warn' : 'ok') : 'error';
-  const runningTone = !dd || !dd.enabled ? 'neutral' : !hz ? 'error' : (dd.version && dd.version !== hz.version) ? 'warn' : 'ok';
+  const runningTone = !dd || !dd.enabled ? 'neutral' : !hz ? 'error' : dd.updateVersion ? 'neutral'
+    : (dd.version && dd.version !== hz.version) ? 'warn' : 'ok';
   const sourceTone = !hz ? 'neutral' : hz.config_status === 'module-invalid' ? 'error' : pending() ? 'warn' : 'neutral';
   const switchTone = !dd ? 'neutral' : dd.enabled ? 'ok' : 'neutral';
   // 分享时舍去宿主异常、路径和日志等不可控文本。屏幕仍保留本机排障细节。
   if (shared) {
-    if (hz && hz.compat && hz.compat.error) compat = '自检异常';
     stageText = /^(boot|started|running|disabled|start-error|bootstrap-error|failed|config-invalid|not-listening|listen-error)$/.test(si.step.split(':')[0])
       ? si.step.split(':')[0] : '—';
     loader = { ok: '已加载', warn: '未就绪' }[loaderTone] || '—';
@@ -412,14 +442,14 @@ function diagnosticRows(shared = false) {
     { label: '模块开关', value: !dd ? '未知' : dd.enabled ? '开启' : '已关闭', tone: switchTone },
     { label: '已安装的模块', value: module, tone: moduleTone },
     { label: '运行中的模块', value: running, tone: runningTone },
-    { label: 'QQ 版本', value: client, tone: versionTone },
+    { label: 'QQ 版本', ...clientRow() },
+    { label: '内核接口', ...compatRow(hz && hz.compat, shared) },
     { label: '系统版本', value: android, tone: (hz && hz.android) ? 'ok' : 'neutral' },
     { label: '在线判定', value: online, tone: onlineTone },
     { label: '内核会话', value: session, tone: sessionTone },
     { label: '启动阶段', value: stageText, tone: stageTone },
     { label: 'Zygisk 加载', value: zygisk, tone: zygiskTone },
     { label: '类加载器', value: loader, tone: loaderTone },
-    { label: '内核接口', value: compat, tone: compatTone },
     { label: '设置来源', value: shared && hz && !['module', 'default', 'module-invalid'].includes(hz.config_status) ? '外部设置' : source, tone: sourceTone },
     { label: '状态通知', value: notice, tone: noticeTone },
     { label: '唤醒锁', value: wake, tone: wakeTone },
@@ -433,7 +463,7 @@ function diagnosticRows(shared = false) {
 function report() {
   const info = heroLine();
   const lines = ['知弦 · 诊断报告', `检查时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `结论：${info.title}`];
-  diagnosticRows(true).forEach((row) => lines.push(`${row.label}：${row.value}`));
+  diagnosticRows(true).forEach(row => lines.push(`${row.label}：${row.value}` + (row.detail ? `（${row.detail}）` : '')));
   lines.push('报告只含版本、状态与错误计数，不含令牌、QQ 账号或消息内容。');
   return lines.join('\n');
 }
@@ -452,8 +482,10 @@ function view() {
   const d = S.d || {};
   const hz = d.enabled && !d.disabled && !d.removing && !S.relaunching ? S.health : null;
   const ni = noticeInfo(hz);
+  const version = (hz && hz.version) || d.version;
   return {
-    info: heroLine(), version: d.version && 'v' + d.version, installed: d.installed, module: d.module,
+    info: heroLine(), version: version && 'v' + version,
+    installed: d.installed, module: d.module,
     running: d.enabled, restarting: S.relaunching, pending: pending(),
     stats: [hz ? hz.connections || 0 : '—',
       hz && state() === 'ready' && hz.online_since_epoch_ms > 0 ? duration(Date.now() - hz.online_since_epoch_ms) : '—',

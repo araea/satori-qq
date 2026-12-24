@@ -14,6 +14,8 @@ public final class ReflectTest {
         public String pick(Class<?> type, String tag) { return type.getName() + ":" + tag; }
         public String one(Class<?> type) { return type.getName(); }
         public int boxed(int v) { return v; }
+        public String peekAppRuntime() { return "runtime"; }
+        public void broken() { throw new IllegalStateException("host failed"); }
     }
 
     public static void main(String[] args) {
@@ -26,6 +28,22 @@ public final class ReflectTest {
         check(boxed == 7, "装箱值按原始类型匹配: " + boxed);
         String login = (String) Reflect.callStaticMethod(StaticEntry.class, "getLoginService");
         check("login".equals(login), "接口静态方法可解析: " + login);
+        check("runtime".equals(Reflect.callOptionalMethod0(t, "peekAppRuntime")), "真实宿主");
+        Object proxy = new Object();
+        check(Reflect.callOptionalMethod0(proxy, "peekAppRuntime") == null, "代理没有可选方法");
+        check(Reflect.mismatches().isEmpty(), "可选探测不污染签名错误");
+        try {
+            Reflect.callOptionalMethod0(t, "broken");
+            throw new AssertionError("吞掉了宿主异常");
+        } catch (IllegalStateException expected) {
+            check("host failed".equals(expected.getMessage()), "异常原样传回");
+        }
+        try {
+            Reflect.callMethod0(proxy, "peekAppRuntime");
+            throw new AssertionError("缺少必需方法");
+        } catch (NoSuchMethodError expected) {
+            check(Reflect.mismatches().size() == 1, "必需调用继续记录签名错误");
+        }
         System.out.println("   ok   ReflectTest");
     }
 

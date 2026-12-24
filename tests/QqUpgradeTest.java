@@ -25,9 +25,12 @@ public final class QqUpgradeTest {
             check(!refreshed.getBoolean("compat_ok") && refreshed.getInt("missing") == 1, "refresh result");
             record.observe("9.5.1", 17500, new JSONObject().put("error", "transient"));
             check(record.recent().getLong("to_code") == 17430, "failed audit skipped");
-            record.observe("9.5.1", 17500, ok);
+            record.observe("9.5.5", 17558, ok);
             check(record.recent().getString("from").equals("9.5.0") && record.recent().getLong("from_code") == 17430,
                     "regular upgrade");
+            JSONObject saved = new QqUpgrade(file).recent();
+            check(saved.getString("to").equals("9.5.5") && saved.getLong("to_code") == 17558
+                    && saved.getBoolean("compat_ok") && saved.getInt("missing") == 0, "new build after restart");
         } finally {
             Files.deleteIfExists(file.toPath());
         }

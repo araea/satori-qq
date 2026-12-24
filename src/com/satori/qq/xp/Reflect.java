@@ -203,6 +203,13 @@ public final class Reflect {
         return invoke(m, obj, methodName, null);
     }
 
+    /** 宿主代理上允许不存在的零参入口。未提供时跳过，真正的调用异常仍交给调用方。 */
+    public static Object callOptionalMethod0(Object obj, String methodName) {
+        if (obj == null) return null;
+        Method m = resolve(obj.getClass(), methodName, NO_CLASSES, false);
+        return m == null ? null : invoke(m, obj, methodName, null);
+    }
+
     public static Object callMethod(Object obj, String methodName, Class<?>[] parameterTypes,
                                     Object... args) {
         if (methodName == null) throw new IllegalArgumentException("methodName must not be null");

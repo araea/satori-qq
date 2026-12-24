@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import com.satori.qq.L;
 import com.satori.qq.Paths;
 import com.satori.qq.packet.PacketSvc;
+import com.satori.qq.xp.Reflect;
 import com.satori.qq.xp.Xp;
 import java.io.BufferedReader;
 import java.io.File;
@@ -40,8 +41,7 @@ import org.json.JSONObject;
 
 /** Bridge into the Android QQ NT kernel: capture session, send, register listeners and identity. */
 public final class QQClient {
-    // ---- QQ 9.3.50 class names, reverified on 9.3.90 ----
-    public static final String SESSION_CPP     = "com.tencent.qqnt.kernel.nativeinterface.IQQNTWrapperSession$CppProxy";
+    // ---- QQ NT class names, verified on 9.5.5 (17558) ----
     public static final String MSG_LISTENER    = "com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener";
     public static final String CONTACT         = "com.tencent.qqnt.kernelpublic.nativeinterface.Contact";
     public static final String MSG_ELEMENT     = "com.tencent.qqnt.kernel.nativeinterface.MsgElement";
@@ -895,7 +895,7 @@ public final class QQClient {
 
         // 2) RFix/Tinker can keep the live Application/kernel classes in a child loader:
         // obtain every candidate loader from the Application object graph and retry there.
-        List<Object> graph = appObjectGraph();
+        List<Object> graph = found == null ? appObjectGraph() : Collections.emptyList();
         if (found == null) {
             for (int i = graph.size() - 1; i >= 0 && found == null; i--) {
                 ClassLoader loader = graph.get(i).getClass().getClassLoader();
@@ -1081,7 +1081,7 @@ public final class QQClient {
         Object peek = null;
         Object field = null;
         if (app != null) {
-            try { peek = ref.call(app, "peekAppRuntime"); } catch (Throwable ignore) {}
+            try { peek = Reflect.callOptionalMethod0(app, "peekAppRuntime"); } catch (Throwable ignore) {}
             try { field = ref.getOrNull(app, "mAppRuntime"); } catch (Throwable ignore) {}
         }
         Object direct = directRuntimeCached;
@@ -1498,7 +1498,7 @@ public final class QQClient {
         CachedSvc(Object session, Object value) { this.session = session; this.value = value; }
     }
     private volatile CachedSvc msgSvcCache, groupSvcCache, profileSvcCache, buddySvcCache,
-            richSvcCache, recentSvcCache, searchSvcCache, collectionSvcCache;
+            richSvcCache, recentSvcCache, searchSvcCache;
 
     private Object cachedSvc(String method, int slot) {
         Object s = session;
@@ -1506,7 +1506,7 @@ public final class QQClient {
         CachedSvc hit = switch (slot) {
             case 0 -> msgSvcCache; case 1 -> groupSvcCache; case 2 -> profileSvcCache;
             case 3 -> buddySvcCache; case 4 -> richSvcCache; case 5 -> recentSvcCache;
-            case 6 -> searchSvcCache; default -> collectionSvcCache;
+            case 6 -> searchSvcCache; default -> throw new IllegalArgumentException("service slot " + slot);
         };
         if (hit != null && hit.session == s) return hit.value;
         Object value;
@@ -1517,7 +1517,7 @@ public final class QQClient {
                 case 0 -> msgSvcCache = fresh; case 1 -> groupSvcCache = fresh;
                 case 2 -> profileSvcCache = fresh; case 3 -> buddySvcCache = fresh;
                 case 4 -> richSvcCache = fresh; case 5 -> recentSvcCache = fresh;
-                case 6 -> searchSvcCache = fresh; default -> collectionSvcCache = fresh;
+                case 6 -> searchSvcCache = fresh;
             }
         }
         return value;
@@ -1558,7 +1558,6 @@ public final class QQClient {
         if (s == session) return cachedSvc("getSearchService", 6);
         try { return ref.call(s, "getSearchService"); } catch (Throwable t) { return null; }
     }
-    public Object getCollectionService() { return cachedSvc("getCollectionService", 7); }
 
     private synchronized void tryRegisterListener() {
         try {
@@ -2539,12 +2538,27 @@ public final class QQClient {
         } catch (Throwable ignore) {}
     }
 
+    /**
+     * 历史查询（9.5.5 的 getMsgs/getLatestDbMsgs）对图文混排的 subMsgType=3 记录只带回文本，
+     * 媒体元素要按 msgId 重新取完整记录。空壳记录也走同一批补齐。
+     */
+    boolean recordNeedsHydrate(Object rec) {
+        if (!recordHasElements(rec)) return true;
+        try {
+            if (Ref.asInt(ref.get(rec, "msgType")) != 2 || Ref.asInt(ref.get(rec, "subMsgType")) != 3) return false;
+            Object els = ref.get(rec, "elements");
+            return els instanceof List<?> list && list.size() > 1;
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
     private MsgListResult hydrate(int chatType, String peerUid, MsgListResult src) {
         if (!hasRecords(src)) return src;
         ArrayList<Object> full = new ArrayList<>(src.records.size());
         ArrayList<Long> missing = new ArrayList<>();
         for (Object rec : src.records) {
-            if (recordHasElements(rec)) {
+            if (!recordNeedsHydrate(rec)) {
                 full.add(rec);
                 continue;
             }
@@ -2565,7 +2579,7 @@ public final class QQClient {
         boolean changed = false;
         for (int i = 0; i < full.size(); i++) {
             Object old = full.get(i);
-            if (recordHasElements(old)) continue;
+            if (!recordNeedsHydrate(old)) continue;
             long id = 0;
             try { id = Ref.asLong(ref.get(old, "msgId")); } catch (Throwable ignore) {}
             Object replacement = byId.get(id);

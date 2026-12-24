@@ -4,28 +4,36 @@
 #   2. 与上一个版本的安装包做 dex-diff（模块点名的类、内核包的增删、成员签名变化），
 #      报告存成 ~/archive/qq-apk/diff-<旧>-<新>.txt；
 #   3. 让运行中的模块强制重算内核接口面自检，列出缺了什么、哪些调用的签名对不上；
-#   4. 安装包只留最新两版（每份约 400 MB）。
+#   4. 自检通过后，安装包只留最新两版（每份约 400 MB）。
 #
 # 只读：不改模块、不重启 QQ。需要 root（读安装包）与本机 3001 端口上的知弦。
 #   scripts/qq-upgrade.sh [--port 3001] [--keep 2]
+# 令牌从 SATORI_TOKEN 读取。端口优先级为 --port、SATORI_PORT、本机 SATORI_ENDPOINT。
+# 退出码 2 参数，3 连接或 HTTP，
+# 4 鉴权，5 自检异常或报告无效，6 运行版本不符，7 接口缺失。
 set -euo pipefail
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ARCHIVE=${QQ_APK_ARCHIVE:-$HOME/archive/qq-apk}
-if [ ! -d "$ARCHIVE" ] && [ -d "$HOME/dev/legacy/archive/qq-apk" ]; then
+if [ -z "${QQ_APK_ARCHIVE:-}" ] && [ ! -d "$ARCHIVE" ] && [ -d "$HOME/dev/legacy/archive/qq-apk" ]; then
   ARCHIVE=$HOME/dev/legacy/archive/qq-apk
 fi
-PORT=3001
+PORT=${SATORI_PORT:-}
 KEEP=2
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) PORT=$2; shift 2 ;;
-    --keep) KEEP=$2; shift 2 ;;
-    *) echo "unknown option: $1" >&2; exit 2 ;;
+    --port) PORT=${2-}; [ -n "$PORT" ] || { echo "--port 缺少端口" >&2; exit 2; }; shift 2 ;;
+    --keep) KEEP=${2-}; [ -n "$KEEP" ] || { echo "--keep 缺少数量" >&2; exit 2; }; shift 2 ;;
+    *) echo "用法：qq-upgrade.sh [--port 3001] [--keep 2]" >&2; exit 2 ;;
   esac
 done
-mkdir -p "$ARCHIVE"
-
+if [ -z "$PORT" ]; then
+  [[ ${SATORI_ENDPOINT:-http://127.0.0.1:3001} =~ ^http://(127\.0\.0\.1|localhost):([0-9]+)/?$ ]] ||
+    { echo "SATORI_ENDPOINT 必须形如 http://127.0.0.1:3001" >&2; exit 2; }
+  PORT=${BASH_REMATCH[2]}
+fi
+[[ $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || { echo "端口应在 1 至 65535 之间" >&2; exit 2; }
 [[ $KEEP =~ ^[1-9][0-9]*$ ]] || { echo "--keep 必须是正整数" >&2; exit 2; }
+mkdir -p "$ARCHIVE"
 info=$(su -c "dumpsys package com.tencent.mobileqq")
 name=$(sed -n 's/^ *versionName=//p' <<< "$info" | head -1)
 code=$(sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' <<< "$info" | head -1)
@@ -64,24 +72,7 @@ else
 fi
 
 echo "== 内核接口面自检（模块重算）"
-if out=$(curl -s -m 30 -X POST "http://127.0.0.1:$PORT/v1/internal/compat" -H 'content-type: application/json' -d '{"force":true}'); then
-  python3 - "$out" <<'PY'
-import json, sys
-d = json.loads(sys.argv[1])
-s = d.get('static', {})
-print('   QQ %s (%s)：%s/%s 通过' % (s.get('qq_version'), s.get('qq_version_code', '未知构建'), s.get('passed'), s.get('total')))
-for m in s.get('missing', []):
-    print('   缺', m.get('kind'), m.get('name'), m.get('detail', ''))
-o = d.get('observed', {})
-bad = [c for c in o.get('calls', []) if c.get('failed') or c.get('timeout')]
-for c in bad:
-    print('   调用 %s：ok %s / 超时 %s / 失败 %s' % (c['label'], c['ok'], c['timeout'], c['failed']))
-for k, v in (o.get('signature_mismatches') or {}).items():
-    print('   签名对不上', k, '→', v)
-PY
-else
-  echo "   127.0.0.1:$PORT 没有响应（模块没在跑？）"
-fi
+python3 "$HERE/qq-compat.py" "$PORT" "$name" "$code"
 
 # 只清理已排序且确实比当前版本旧的归档。
 for ((i=0; i + KEEP <= ${#previous[@]}; i++)); do

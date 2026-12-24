@@ -34,6 +34,8 @@ python3 "$R/scripts/java-imports.py" --check $(find "$R/src" "$R/tests" -name '*
 
 echo "== 0a. Compat 表与源码 =="
 python3 "$R/scripts/compat-table.py" --check
+python3 "$R/tests/dex-diff-test.py"
+python3 "$R/tests/qq-upgrade-test.py"
 
 echo "== 1. javac =="
 rm -rf "$CLASSES" && mkdir -p "$CLASSES"

@@ -517,11 +517,16 @@ final class Monitor {
         JSONObject full = compat(false);
         if (full.has("error")) return new JSONObject().put("ok", false).put("error", full.opt("error"));
         JSONArray missing = full.optJSONArray("missing");
-        return new JSONObject()
+        JSONObject summary = new JSONObject()
                 .put("ok", full.optBoolean("ok"))
                 .put("passed", full.optInt("passed"))
                 .put("total", full.optInt("total"))
                 .put("missing", missing == null ? 0 : missing.length());
+        // 只取自检表中的接口名。管理页无需带令牌再请求完整的调用历史。
+        if (missing != null && missing.optJSONObject(0) != null) {
+            summary.put("first_missing", missing.optJSONObject(0).optString("name"));
+        }
+        return summary;
     }
 
     // ------------------------------------------------------------------ 诊断

@@ -50,8 +50,6 @@ public final class ExtraSvc {
             "com.tencent.qqnt.kernel.nativeinterface.IOperateCallback";
     private static final String GROUP_INFO_SOURCE =
             "com.tencent.qqnt.kernel.nativeinterface.GroupInfoSource";
-    private static final String GROUP_ESSENCE_CB =
-            "com.tencent.qqnt.kernel.nativeinterface.IFetchGroupEssenceListCallback";
     private static final String IDENTITY_LIST_CB =
             "com.tencent.qqnt.kernel.nativeinterface.IGetIdentityListCallback";
     private static final String DETAIL_BY_UIN_CB =
@@ -952,8 +950,6 @@ public final class ExtraSvc {
             "com.tencent.qqnt.kernel.nativeinterface.IClickInlineKeyboardButtonCallback";
     private static final String ESSENCE_CACHED_CB =
             "com.tencent.qqnt.kernel.nativeinterface.IQueryCachedEssenceCallback";
-    private static final String JOIN_GROUP_CB =
-            "com.tencent.qqnt.kernel.nativeinterface.IJoinGroupCallback";
     private static final String JOIN_INFO_CB =
             "com.tencent.qqnt.kernel.nativeinterface.IGroupInfoForJoinCallback";
     private static final String BULLETIN_PIC_CB =
@@ -1239,7 +1235,7 @@ public final class ExtraSvc {
                     if (p.has("apply_msg")) s.put(req, "applyMsg", p.optString("apply_msg", ""));
                     if (p.has("token")) s.put(req, "token", p.optString("token", ""));
                     if (p.has("auth")) s.put(req, "auth", p.optString("auth", ""));
-                    return s.call(s.svc("group"), JOIN_GROUP_CB, "reqToJoinGroup",
+                    return s.call(s.svc("group"), OPERATE_CB, "reqToJoinGroup",
                             (svc2, cb) -> s.ref.call(svc2, "reqToJoinGroup", req, cb));
                 });
 
@@ -1299,9 +1295,7 @@ public final class ExtraSvc {
                                     pskey, p.optString("feeds_id", ""), cb));
                 });
 
-        // getGroupBulletin(long, IOperateCallback) 的回调只有 (code, msg)，拿不到正文；
-        // 真读走 getGroupBulletinList(groupCode, pskey, "", req, IOperateCallback)，
-        // 列表内容从 IKernelGroupListener.onGetGroupBulletinListResult(groupCode, wording, result) 回来。
+        // 公告列表由 readGroupBulletins 读取，发布和删除仍走内核回调。
         reg("group_bulletin_get", new String[]{"get_group_bulletin"}, false,
                 "guild_id, count?, pskey?",
                 (s, p) -> s.readGroupBulletins(groupOf(p), p.optInt("count", 10)));
@@ -3122,7 +3116,6 @@ public final class ExtraSvc {
             case "buddy": return qq.getBuddyService();
             case "richmedia": return qq.getRichMediaService();
             case "search": return qq.getSearchService();
-            case "collection": return qq.getCollectionService();
             default: return null;
         }
     }

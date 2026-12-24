@@ -2,9 +2,18 @@
 
 纯 Python、只读、不执行包里任何代码。dex-diff.py 与 dex-sig.py 共用。
 """
+import hashlib
+import json
+import os
+import pathlib
 import re
 import struct
+import tempfile
 import zipfile
+import zlib
+
+KERNEL = ('Lcom/tencent/qqnt/kernel/nativeinterface/', 'Lcom/tencent/qqnt/kernelpublic/nativeinterface/')
+CACHE = pathlib.Path.home() / '.cache/satori-qq'
 
 
 def uleb(b, o):
@@ -93,3 +102,43 @@ def load(apk, wanted):
             if re.fullmatch(r'classes\d*\.dex', name):
                 parse(z.read(name), wanted, out)
     return out
+
+
+def _stamp(apk):
+    st = apk.stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def kernel_index(apk, named=(), *, cache=True):
+    """两个工具共用已排序的内核签名。外部类按需补齐，不把源码筛选结果存进索引。"""
+    apk = pathlib.Path(apk).resolve()
+    extra = {c for c in named if not c.startswith(KERNEL)}
+
+    def wanted(c):
+        return c.startswith(KERNEL) or c in extra
+
+    if cache:
+        # 不同目录下的 base.apk 可以同名、大小相同。原路径替换文件也要失效。
+        key = hashlib.sha256(os.fsencode(apk)).hexdigest()
+        path = CACHE / ('dex-v1-' + key + '.json.z')
+        stamp = _stamp(apk)
+        try:
+            saved, names, index = json.loads(zlib.decompress(path.read_bytes()))
+            if stamp == saved and extra.issubset(names):
+                return {c: rows for c, rows in index.items() if wanted(c)}
+        except (OSError, ValueError, TypeError, AttributeError, zlib.error):
+            pass  # 首次运行、旧格式或缓存受损，直接读安装包。
+
+    index = {c: sorted(rows) for c, rows in load(apk, wanted).items()}
+    if cache and _stamp(apk) == stamp:
+        # 只存数据，不反序列化可执行对象。并发检查时读者只能看到完整文件。
+        try:
+            data = json.dumps([stamp, sorted(extra), index], separators=(',', ':')).encode()
+            CACHE.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+                tmp = pathlib.Path(temp) / path.name
+                tmp.write_bytes(zlib.compress(data, 1))
+                tmp.replace(path)
+        except OSError:
+            pass  # 只读或空间不足也能核对。
+    return index

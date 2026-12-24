@@ -10,32 +10,32 @@
 `com/tencent/qqnt/kernel(public)/nativeinterface/` 前缀打印时省掉。
 
 内核包（kernel / kernelpublic 的 nativeinterface）解析一次后缓存在 ~/.cache/satori-qq/，
-按安装包的大小与修改时间作废，第二次查不到一秒。
+与 dex-diff.py 共用；替换安装包后自动失效，--no-cache 可跳过索引读写。
 """
 import argparse
+import os
 import pathlib
-import pickle
 import re
 import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from dexlib import load  # noqa: E402
+from dexlib import CACHE, kernel_index, load  # noqa: E402
 
 ARCHIVE = pathlib.Path.home() / 'archive/qq-apk'
 if not ARCHIVE.is_dir():
     ARCHIVE = pathlib.Path.home() / 'dev/legacy/archive/qq-apk'
-CACHE = pathlib.Path.home() / '.cache/satori-qq'
-KERNEL = ('Lcom/tencent/qqnt/kernel/nativeinterface/', 'Lcom/tencent/qqnt/kernelpublic/nativeinterface/')
 SHORT = re.compile(r'Lcom/tencent/qqnt/kernel(?:public)?/nativeinterface/')
 
 
 def apk_path(arg):
     if arg == 'installed':
-        out = CACHE / 'installed-base.apk'
-        CACHE.mkdir(parents=True, exist_ok=True)
         path = subprocess.check_output(['su', '-c', 'pm path com.tencent.mobileqq'], text=True)
         base = next(l[8:] for l in path.split() if l.endswith('base.apk'))
+        if os.access(base, os.R_OK):
+            return pathlib.Path(base)
+        out = CACHE / 'installed-base.apk'
+        CACHE.mkdir(parents=True, exist_ok=True)
         with open(out, 'wb') as f:
             subprocess.check_call(['su', '-c', 'cat ' + base], stdout=f)
         return out
@@ -45,19 +45,6 @@ def apk_path(arg):
     if not apks:
         sys.exit('没有 %s/qq-*.apk，用 --apk 指定' % ARCHIVE)
     return apks[-1]
-
-
-def kernel(apk):
-    st = apk.stat()
-    key = CACHE / ('kernel-%s-%d-%d.pickle' % (apk.stem, st.st_size, int(st.st_mtime)))
-    if key.exists():
-        return pickle.loads(key.read_bytes())
-    classes = load(apk, lambda c: c.startswith(KERNEL))
-    CACHE.mkdir(parents=True, exist_ok=True)
-    for old in CACHE.glob('kernel-%s-*.pickle' % apk.stem):
-        old.unlink()
-    key.write_bytes(pickle.dumps(classes))
-    return classes
 
 
 def dotted(desc):
@@ -78,19 +65,20 @@ def main():
     ap.add_argument('-m', '--method', action='store_true', help='按方法名找')
     ap.add_argument('-a', '--all', action='store_true', help='搜整个安装包，不止内核包')
     ap.add_argument('--apk', help='安装包路径，或 installed')
+    ap.add_argument('--no-cache', action='store_true', help='直接读取安装包，不读写索引')
     args = ap.parse_args()
     apk = apk_path(args.apk)
     rx = re.compile(args.pattern)
     print('# ' + str(apk), file=sys.stderr)
 
     if args.method:
-        classes = load(apk, lambda c: True) if args.all else kernel(apk)
+        classes = load(apk, lambda c: True) if args.all else kernel_index(apk, cache=not args.no_cache)
         for cls in sorted(classes):
             if any(l.startswith('M ') and rx.search(l[2:].split('(')[0]) for l in classes[cls]):
                 show(cls, classes[cls], rx)
         return 0
 
-    in_kernel = kernel(apk)
+    in_kernel = kernel_index(apk, cache=not args.no_cache)
     hits = {c: v for c, v in in_kernel.items() if rx.search(dotted(c))}
     if not hits:
         hits = load(apk, lambda c: bool(rx.search(dotted(c))))

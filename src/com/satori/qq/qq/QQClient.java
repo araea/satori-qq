@@ -2538,27 +2538,12 @@ public final class QQClient {
         } catch (Throwable ignore) {}
     }
 
-    /**
-     * 历史查询（9.5.5 的 getMsgs/getLatestDbMsgs）对图文混排的 subMsgType=3 记录只带回文本，
-     * 媒体元素要按 msgId 重新取完整记录。空壳记录也走同一批补齐。
-     */
-    boolean recordNeedsHydrate(Object rec) {
-        if (!recordHasElements(rec)) return true;
-        try {
-            if (Ref.asInt(ref.get(rec, "msgType")) != 2 || Ref.asInt(ref.get(rec, "subMsgType")) != 3) return false;
-            Object els = ref.get(rec, "elements");
-            return els instanceof List<?> list && list.size() > 1;
-        } catch (Throwable ignore) {
-            return false;
-        }
-    }
-
     private MsgListResult hydrate(int chatType, String peerUid, MsgListResult src) {
         if (!hasRecords(src)) return src;
         ArrayList<Object> full = new ArrayList<>(src.records.size());
         ArrayList<Long> missing = new ArrayList<>();
         for (Object rec : src.records) {
-            if (!recordNeedsHydrate(rec)) {
+            if (recordHasElements(rec)) {
                 full.add(rec);
                 continue;
             }
@@ -2579,7 +2564,7 @@ public final class QQClient {
         boolean changed = false;
         for (int i = 0; i < full.size(); i++) {
             Object old = full.get(i);
-            if (!recordNeedsHydrate(old)) continue;
+            if (recordHasElements(old)) continue;
             long id = 0;
             try { id = Ref.asLong(ref.get(old, "msgId")); } catch (Throwable ignore) {}
             Object replacement = byId.get(id);

@@ -400,8 +400,7 @@ final class History {
                 if (item == null) continue;
                 String text = hist.texts.get(recId != 0 ? String.valueOf(recId) : String.valueOf(item.opt("message_id")));
                 if (text == null) text = hist.texts.get(item.optString("message_id", ""));
-                item.put("raw_message", text == null ? "" : text);
-                if (text != null) item.put("message", Json.textSegments(text));
+                mergePlainText(item, text);
                 page.rows.add(new Row(item, recId, recTime, recSeq, text == null ? "" : text));
                 collected++;
             }
@@ -422,6 +421,17 @@ final class History {
         if (collected == 0 && !hist.ok()) throw ApiError.failed("history failed: " + hist.describe());
         page.texts.putAll(hist.texts);
         persistTexts(hist, chatType, peerUin, peerUid);
+    }
+
+    /**
+     * 内核文本索引只有纯文本。item 已有消息段（图文混排、引用、语音等）时保留原段，
+     * 只补空的 raw_message；不能拿纯文本整段覆盖，否则混排消息会只剩文字。
+     */
+    static void mergePlainText(JSONObject item, String text) throws Exception {
+        if (text == null) return;
+        if (item.optString("raw_message", "").isEmpty()) item.put("raw_message", text);
+        JSONArray segs = item.optJSONArray("message");
+        if (segs == null || segs.length() == 0) item.put("message", Json.textSegments(text));
     }
 
     /** 事件 → 历史条目；通知不是消息，游标之外的也不要。 */

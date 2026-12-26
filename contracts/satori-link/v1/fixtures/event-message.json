@@ -1,0 +1,13 @@
+{
+  "contract": "satori-link/v1", "kind": "event", "layer": "standard",
+  "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 42, "timestamp_ms": 1766742000123, "event_id": "red:10001:42:message-created",
+  "payload": {
+    "type": "message-created", "account_id": "red:10001",
+    "login": {"login_id": "red:10001", "self_id": "10001", "platform": "red", "adapter": "satori-qq", "status": "online", "session_epoch": 7, "user": {"id": "10001", "name": "Acumen QQ"}},
+    "message": {
+      "message_id": "m-42", "account_id": "red:10001", "sender_id": "20002", "created_at_ms": 1766742000123,
+      "sequence": 42, "target": {"type": "group", "id": "30003", "account_id": "red:10001", "group_id": "30003"},
+      "elements": [{"type": "text", "data": {"text": "hello"}}, {"type": "at", "data": {"id": "10001", "name": "bot"}}]
+    }
+  }
+}

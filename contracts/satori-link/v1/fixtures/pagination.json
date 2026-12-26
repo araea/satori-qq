@@ -1,0 +1,5 @@
+{
+  "contract": "satori-link/v1", "kind": "response", "layer": "internal",
+  "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 45, "timestamp_ms": 1766742001000,
+  "payload": {"items": [{"message_id": "m-44"}], "limit": 50, "next_cursor": "cursor-46", "has_more": true, "total": 120}
+}

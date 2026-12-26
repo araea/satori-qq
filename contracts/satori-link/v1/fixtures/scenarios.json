@@ -1,0 +1,15 @@
+{
+  "contract": "satori-link/v1", "version": 1,
+  "adapters": ["satori-wx", "satori-qq"],
+  "scenarios": [
+    {"id":"ready", "assert":["first_frame_is_ready", "ready_has_login_and_capabilities"]},
+    {"id":"reconnect", "assert":["session_epoch_changes_on_restart", "old_sequence_not_reused"]},
+    {"id":"event_replay", "assert":["sequence_strictly_increases", "resume_after_replays_only_new_events"]},
+    {"id":"send_text_image_file", "assert":["same_idempotency_key", "media_ref_uses_bytes_and_mime"]},
+    {"id":"partial_success", "assert":["status_partial", "sent_count_less_than_requested"]},
+    {"id":"slow_send_control_plane", "assert":["control_request_completes_while_send_is_pending"]},
+    {"id":"upload_too_large", "assert":["error_category_invalid_target", "retry_class_never"]},
+    {"id":"unsupported_method", "assert":["error_category_unsupported", "retry_class_never"]},
+    {"id":"uncertain_receipt", "assert":["status_unknown", "no_automatic_resend", "error_category_outcome_unknown"]}
+  ]
+}

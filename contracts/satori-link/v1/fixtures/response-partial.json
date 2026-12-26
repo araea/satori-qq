@@ -1,0 +1,9 @@
+{
+  "contract": "satori-link/v1", "kind": "response", "layer": "standard",
+  "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 44, "timestamp_ms": 1766742000789, "idempotency_key": "acumen:echo:send-44",
+  "payload": {
+    "receipt_id": "rcpt-44", "idempotency_key": "acumen:echo:send-44", "status": "partial", "requested_count": 3, "sent_count": 2,
+    "message_ids": ["m-45", "m-46"], "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 44, "retry_class": "never",
+    "error": {"category": "platform_error", "code": "send_segment_failed", "message": "third segment rejected", "retry_class": "never", "diagnostic_ref": "diag://qq/send/44"}
+  }
+}

@@ -43,7 +43,12 @@ public final class HubDeliveryTest {
         conn.flush(2000);
         List<JSONObject> initial = packets(live);
         check(initial.size() == 1 && initial.get(0).getInt("op") == 4, "READY first");
-        check(!initial.get(0).getJSONObject("body").getJSONObject("satori_qq").getString("session_id").isEmpty(), "session identity");
+        JSONObject readyBody = initial.get(0).getJSONObject("body");
+        check(!readyBody.getJSONObject("satori_qq").getString("session_id").isEmpty(), "session identity");
+        check("satori-link/v1".equals(readyBody.optString("contract")), "READY contract version");
+        check(readyBody.optLong("sequence") == 0L && readyBody.optLong("timestamp_ms") > 0, "READY units");
+        check(readyBody.getJSONObject("session").getLong("epoch") > 0, "READY session epoch");
+        check(readyBody.getJSONObject("capabilities").getJSONArray("methods").length() > 20, "READY capabilities");
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<?>> work = new ArrayList<>();
         for (int n = 0; n < 4; n++) work.add(pool.submit(() -> {
@@ -57,9 +62,15 @@ public final class HubDeliveryTest {
         List<JSONObject> all = packets(live);
         check(all.size() == 201, "all events delivered once");
         long sn = 0;
+        long sessionEpoch = all.get(1).getJSONObject("body").getJSONObject("session").getLong("epoch");
         for (int i = 1; i < all.size(); i++) {
-            long next = all.get(i).getJSONObject("body").getLong("sn");
+            JSONObject body = all.get(i).getJSONObject("body");
+            long next = body.getLong("sn");
             check(next > sn, "concurrent delivery stays ordered"); sn = next;
+            check("satori-link/v1".equals(body.optString("contract")), "event contract version");
+            check(body.getLong("sequence") == next, "event contract sequence");
+            check(body.getJSONObject("session").getLong("epoch") == sessionEpoch, "session epoch stays stable");
+            check(body.optLong("timestamp_ms") > 0, "event timestamp_ms");
         }
         long cursor = all.get(100).getJSONObject("body").getLong("sn");
         ByteArrayOutputStream replay = new ByteArrayOutputStream();

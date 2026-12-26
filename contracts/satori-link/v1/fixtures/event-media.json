@@ -1,0 +1,12 @@
+{
+  "contract": "satori-link/v1", "kind": "event", "layer": "standard",
+  "session": {"id": "wx-session-01", "epoch": 1}, "sequence": 9, "timestamp_ms": 1766742000456, "event_id": "wechat:wxid_bot:9:message-created",
+  "payload": {
+    "type": "message-created", "account_id": "wechat:wxid_bot",
+    "message": {
+      "message_id": "wx-m-9", "account_id": "wechat:wxid_bot", "sender_id": "wxid_user", "created_at_ms": 1766742000456,
+      "target": {"type": "private", "id": "wxid_user", "account_id": "wechat:wxid_bot", "user_id": "wxid_user"},
+      "elements": [{"type": "img", "data": {"alt": "photo"}, "media": {"uri": "internal:wechat/wxid_bot/_tmp/photo.jpg", "mime": "image/jpeg", "size_bytes": 2048, "name": "photo.jpg", "expires_at_ms": 1766742300456}}, {"type": "file", "data": {"name": "report.pdf"}, "media": {"uri": "internal:wechat/wxid_bot/_tmp/report.pdf", "mime": "application/pdf", "size_bytes": 4096, "name": "report.pdf"}}]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "contract": "satori-link/v1", "kind": "ready", "layer": "standard",
+  "session": {"id": "wx-session-01", "epoch": 1}, "sequence": 0, "timestamp_ms": 1766742000000,
+  "payload": {
+    "ready": true,
+    "logins": [{"login_id": "wechat:wxid_bot", "self_id": "wxid_bot", "platform": "wechat", "adapter": "satori-wx", "status": "online", "session_epoch": 1, "user": {"id": "wxid_bot", "name": "Acumen WX"}}],
+    "capabilities": {
+      "methods": ["login.get", "message.get", "message.list", "message.create", "upload.create"],
+      "events": ["message-created", "message-deleted", "login-updated"],
+      "elements": ["text", "at", "img", "audio", "video", "file", "quote"],
+      "actions": [], "unsupported": ["guild.member.kick", "friend.approve"],
+      "limits": {"upload_bytes": 1073741824, "inline_media_bytes": 12582912, "inline_image_bytes": 8388608, "message_elements": 8, "messages_per_request": 16, "images_per_message": 4, "send_timeout_ms": 12000}
+    }
+  }
+}

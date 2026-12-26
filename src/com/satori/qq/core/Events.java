@@ -59,6 +59,9 @@ final class Events {
     private final Map<WsConn, JSONObject> awaiting = new ConcurrentHashMap<>();
     private final AtomicLong sn = new AtomicLong(System.currentTimeMillis());
     private final String session = UUID.randomUUID().toString();
+    // Contract epoch uses seconds so it stays within JSON's exact integer range and changes on a
+    // restarted adapter session. Event `sn` remains the legacy replay cursor.
+    private final long sessionEpoch = Math.max(1L, System.currentTimeMillis() / 1000L);
     private final ArrayDeque<Replay> recent = new ArrayDeque<>();
     /** 成员变动去重是「读-判-写」，并发投递同一个人时要串行一下；转换本身已经不在全局锁里。 */
     private final Object memberLock = new Object();
@@ -182,10 +185,16 @@ final class Events {
     private void ready(WsConn conn, JSONObject identifyBody) throws Exception {
         synchronized (lock) {
             if (identified.contains(conn)) return;
+            long now = System.currentTimeMillis();
             conn.send(frame(OP_READY, new JSONObject()
+                    .put("contract", "satori-link/v1")
+                    .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
+                    .put("sequence", 0)
+                    .put("timestamp_ms", now)
                     .put("logins", new JSONArray().put(identity.loginFull()))
+                    .put("capabilities", Capabilities.build())
                     .put("proxy_urls", new JSONArray())
-                    .put("satori_qq", new JSONObject().put("session_id", session).put("sn", sn.get()))).toString());
+                    .put("satori_qq", new JSONObject().put("session_id", session).put("session_epoch", sessionEpoch).put("sn", sn.get()))).toString());
             if (Protocol.shouldReplay(identifyBody)) replay(conn, identifyBody.optLong("sn", 0));
             else for (JSONObject event : pending.get()) sendPending(conn, event);
             identified.add(conn);
@@ -376,7 +385,12 @@ final class Events {
     void emitSatori(JSONObject body) throws Exception {
         synchronized (lock) {
             long n = sn.incrementAndGet();
-            body.put("sn", n);
+            long timestamp = body.optLong("timestamp", System.currentTimeMillis());
+            body.put("sn", n)
+                    .put("contract", "satori-link/v1")
+                    .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
+                    .put("sequence", n)
+                    .put("timestamp_ms", timestamp);
             freshness.observe(body);
             byte[] bodyJson = Json.bytes(body);
             byte[] frame = eventFrame(bodyJson);
@@ -399,7 +413,13 @@ final class Events {
             try {
                 JSONObject body = Codec.promote(Codec.toSatoriEvent(ob, identity.loginSlim(), 0, identity.assetBase()));
                 if (body == null) return;
-                body.put("sn", sn.incrementAndGet());
+                long n = sn.incrementAndGet();
+                long timestamp = body.optLong("timestamp", System.currentTimeMillis());
+                body.put("sn", n)
+                        .put("contract", "satori-link/v1")
+                        .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
+                        .put("sequence", n)
+                        .put("timestamp_ms", timestamp);
                 conn.sendJsonBytes(eventFrame(Json.bytes(body)));
             } catch (Throwable t) {
                 L.e("pending request delivery", t);
@@ -510,10 +530,16 @@ final class Events {
     void loginUpdated() {
         synchronized (lock) {
             try {
+                long now = System.currentTimeMillis();
+                long n = sn.incrementAndGet();
                 JSONObject body = new JSONObject()
-                        .put("sn", sn.incrementAndGet())
+                        .put("sn", n)
+                        .put("contract", "satori-link/v1")
+                        .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
+                        .put("sequence", n)
+                        .put("timestamp", now)
+                        .put("timestamp_ms", now)
                         .put("type", "login-updated")
-                        .put("timestamp", System.currentTimeMillis())
                         .put("login", identity.loginFull());
                 byte[] bodyJson = Json.bytes(body);
                 byte[] json = eventFrame(bodyJson);

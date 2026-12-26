@@ -1,0 +1,9 @@
+[
+  {"category":"unsupported","code":"unsupported_method","message":"method is not advertised","retry_class":"never"},
+  {"category":"temporarily_unavailable","code":"session_stabilizing","message":"adapter has not dispatched the request","retry_class":"safe_after_delay","retry_after_ms":1500},
+  {"category":"rate_limited","code":"rate_limit","message":"try later","retry_class":"safe_after_delay","retry_after_ms":3000},
+  {"category":"outcome_unknown","code":"confirmation_timeout","message":"reconcile before retry","retry_class":"unknown_outcome","diagnostic_ref":"diag://send/1"},
+  {"category":"permission_denied","code":"no_permission","message":"account cannot perform this action","retry_class":"never"},
+  {"category":"invalid_target","code":"invalid_target","message":"target does not exist","retry_class":"never"},
+  {"category":"platform_error","code":"kernel_error","message":"kernel rejected the operation","retry_class":"never","diagnostic_ref":"diag://kernel/1","platform_error":{"native_code":110}}
+]

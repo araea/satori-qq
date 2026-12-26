@@ -120,8 +120,9 @@ public final class HttpServer {
             return new HttpResult(status, "application/json; charset=utf-8", json, extra);
         }
         /**
-         * 错误体：{@code {"code": "<机器可读的短名>", "message": "<给人看的>"}}。
-         * 本实现端发出的每一个非 2xx 响应都是这个形状，客户端按 {@code code} 判断，不必匹配文案。
+         * 错误体在旧版 {@code code}/{@code message} 之上带 satori-link/v1 的分类、重试语义和
+         * 可检索诊断引用。客户端按 {@code code} 分支判断，按 {@code category}/{@code retry_class}
+         * 决定重试策略，不必匹配文案；{@code safe_after_delay} 一定带 {@code retry_after_ms}。
          * {@code code} 缺省按状态码取（400 invalid_request、404 not_found……）。
          */
         public static HttpResult error(int status, String message) {
@@ -129,13 +130,87 @@ public final class HttpServer {
         }
         public static HttpResult error(int status, String code, String message, Map<String, String> extra) {
             String slug = code != null && !code.isEmpty() ? code : defaultCode(status);
-            return json(status, errorBody(slug, message), extra);
+            String category = contractCategory(slug, status);
+            String retry = contractRetry(category, slug);
+            try {
+                JSONObject body = contractErrorJson(slug, message, category, retry, retryAfterMs(extra, category, slug));
+                return json(status, body.toString(), extra);
+            } catch (Exception e) { return json(status, errorBody(slug, message), extra); }
+        }
+        private static JSONObject contractErrorJson(String slug, String message, String category, String retry,
+                                                   long retryAfterMs) throws Exception {
+            JSONObject body = new JSONObject()
+                    .put("contract", "satori-link/v1")
+                    .put("code", slug)
+                    .put("message", message == null ? "" : message)
+                    .put("category", category)
+                    .put("retry_class", retry)
+                    .put("diagnostic_ref", "diag://satori-qq/" + (slug == null ? "error" : slug));
+            if ("safe_after_delay".equals(retry)) {
+                body.put("retry_after_ms", Math.min(3_600_000L, Math.max(1L, retryAfterMs)));
+            }
+            return body;
+        }
+        private static String contractCategory(String code, int status) {
+            String c = code == null ? "" : code.toLowerCase(Locale.ROOT);
+            if (c.equals("unsupported_method") || c.equals("unknown_action") || c.equals("removed_action")
+                    || c.equals("method_not_allowed") || c.equals("unsupported_media_type")
+                    || c.equals("backend_not_implemented") || c.equals("proxy_not_implemented")) return "unsupported";
+            if (c.equals("send_unknown") || c.contains("outcome_unknown")) return "outcome_unknown";
+            if (c.contains("rate_limit")) return "rate_limited";
+            if (c.equals("send_rejected") || c.equals("internal_error") || c.equals("upload_failed")
+                    || c.equals("out_of_memory")) return "platform_error";
+            if (c.equals("permission_denied") || c.equals("invalid_token") || c.equals("missing_token")
+                    || c.equals("login_not_found") || c.equals("forbidden") || status == 401 || status == 403) return "permission_denied";
+            if (c.equals("session_stabilizing") || c.equals("kernel_offline") || c.equals("media_transfer_failed")
+                    || c.startsWith("outbound_") || c.equals("kernel_search_unavailable")
+                    || c.equals("overloaded") || c.equals("unavailable") || c.equals("outbound_busy")
+                    || status == 429 || status == 503) return "temporarily_unavailable";
+            if (c.contains("target") || c.equals("invalid_channel") || c.equals("payload_too_large")
+                    || c.equals("invalid_request") || c.equals("bad_request") || c.equals("not_found")
+                    || c.equals("range_not_satisfiable") || status == 400 || status == 404 || status == 413
+                    || status == 416) return "invalid_target";
+            return "platform_error";
+        }
+        private static String contractRetry(String category, String code) {
+            if ("outcome_unknown".equals(category)) return "unknown_outcome";
+            if ("rate_limited".equals(category)) return "safe_after_delay";
+            if ("temporarily_unavailable".equals(category)) {
+                String c = code == null ? "" : code.toLowerCase(Locale.ROOT);
+                if (c.equals("session_stabilizing") || c.equals("media_transfer_failed")
+                        || c.equals("outbound_queue_full") || c.equals("outbound_queue_timeout")
+                        || c.equals("outbound_circuit_open")) return "safe_after_delay";
+                return "safe";
+            }
+            return "never";
+        }
+        private static long retryAfterMs(Map<String, String> extra, String category, String code) {
+            if (extra != null) {
+                for (Map.Entry<String, String> entry : extra.entrySet()) {
+                    if (entry.getKey() == null || !entry.getKey().toLowerCase(Locale.ROOT).equals("retry-after")) continue;
+                    try {
+                        double seconds = Double.parseDouble(entry.getValue().trim());
+                        if (seconds > 0) return Math.round(seconds * 1000.0);
+                    } catch (Exception ignored) {}
+                }
+            }
+            if ("rate_limited".equals(category)) return 3000L;
+            String c = code == null ? "" : code.toLowerCase(Locale.ROOT);
+            if (c.equals("outbound_queue_timeout")) return 5000L;
+            if (c.equals("media_transfer_failed") || c.equals("outbound_queue_full")) return 2000L;
+            return 1000L;
         }
         public static String errorBody(String code, String message) {
+            String slug = code == null ? "error" : code;
+            String category = contractCategory(slug, 500);
+            String retry = contractRetry(category, slug);
+            long retryAfter = retryAfterMs(null, category, slug);
             try {
-                return new JSONObject().put("code", code)
-                        .put("message", message == null ? "" : message).toString();
-            } catch (Exception e) { return "{\"code\":\"" + code + "\",\"message\":\"error\"}"; }
+                return contractErrorJson(slug, message, category, retry, retryAfter).toString();
+            } catch (Exception e) {
+                String delay = "safe_after_delay".equals(retry) ? ",\"retry_after_ms\":" + Math.min(3_600_000L, Math.max(1L, retryAfter)) : "";
+                return "{\"contract\":\"satori-link/v1\",\"code\":\"" + slug + "\",\"message\":\"error\",\"category\":\"" + category + "\",\"retry_class\":\"" + retry + "\"" + delay + ",\"diagnostic_ref\":\"diag://satori-qq\"}";
+            }
         }
         public static String defaultCode(int status) {
             switch (status) {

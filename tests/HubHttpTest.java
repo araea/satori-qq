@@ -44,10 +44,17 @@ public final class HubHttpTest {
         // api.md 状态码：缺失鉴权 401，令牌不对 403；错误体是 JSON。
         HttpServer.HttpResult missing = http("POST", "/v1/meta", null);
         check(missing.status == 401, "missing token is 401, got " + missing.status);
-        check(new JSONObject(body(missing)).has("message"), "error bodies are JSON");
-        check("missing_token".equals(new JSONObject(body(missing)).optString("code")), "error bodies carry a machine-readable code");
+        JSONObject missingBody = new JSONObject(body(missing));
+        check(missingBody.has("message"), "error bodies are JSON");
+        check("missing_token".equals(missingBody.optString("code")), "error bodies carry a machine-readable code");
+        check("satori-link/v1".equals(missingBody.optString("contract")), "error bodies carry contract version");
+        check("permission_denied".equals(missingBody.optString("category")), "missing token category");
+        check("never".equals(missingBody.optString("retry_class")), "missing token retry class");
         check(http("POST", "/v1/meta", "wrong").status == 403, "wrong token is 403");
-        check("invalid_token".equals(new JSONObject(body(http("POST", "/v1/meta", "wrong"))).optString("code")), "invalid_token code");
+        JSONObject wrongBody = new JSONObject(body(http("POST", "/v1/meta", "wrong")));
+        check("invalid_token".equals(wrongBody.optString("code")), "invalid_token code");
+        check("permission_denied".equals(wrongBody.optString("category")), "invalid token category");
+        check("never".equals(wrongBody.optString("retry_class")), "invalid token retry class");
         check(http("POST", "/v1/meta", "s3cret").status == 200, "right token passes");
 
         // 未知的登录（Satori-User-ID / Satori-Platform）：官方服务端答 403，不是 404。
@@ -56,12 +63,19 @@ public final class HubHttpTest {
         // 标准方法在平台上不存在：404，不是 501。
         HttpServer.HttpResult unsupported = http("POST", "/v1/reaction.clear", "s3cret");
         check(unsupported.status == 404, "unsupported standard method is 404, got " + unsupported.status + " " + body(unsupported));
-        check("unsupported_method".equals(new JSONObject(body(unsupported)).optString("code")), "unsupported method code");
+        JSONObject unsupportedBody = new JSONObject(body(unsupported));
+        check("unsupported_method".equals(unsupportedBody.optString("code")), "unsupported method code");
+        check("unsupported".equals(unsupportedBody.optString("category")), "unsupported method category");
+        check("never".equals(unsupportedBody.optString("retry_class")), "unsupported method retry class");
         check(http("GET", "/v1/message.create", "s3cret").status == 405, "GET on an RPC route is 405");
         // QQ 内核没上线：503（不是 500），且没有可承诺的恢复时间，所以不带 Retry-After。
         HttpServer.HttpResult offline = http("POST", "/v1/message.get", "s3cret");
         check(offline.status == 503, "kernel offline is 503, got " + offline.status + " " + body(offline));
-        check("kernel_offline".equals(new JSONObject(body(offline)).optString("code")), "kernel_offline code");
+        JSONObject offlineBody = new JSONObject(body(offline));
+        check("kernel_offline".equals(offlineBody.optString("code")), "kernel_offline code");
+        check("temporarily_unavailable".equals(offlineBody.optString("category")), "kernel offline category");
+        check("safe".equals(offlineBody.optString("retry_class")), "kernel offline retry class");
+        check(!offlineBody.has("retry_after_ms"), "no promised delay, no retry_after_ms");
         check(offline.extraHeaders == null || !offline.extraHeaders.containsKey("Retry-After"), "no promise, no Retry-After");
         // 能力声明与 login.features 同源：标准方法一一对应，限额写明。
         HttpServer.HttpResult capsFirst = http("POST", "/v1/internal/capabilities", "s3cret");
@@ -69,8 +83,15 @@ public final class HubHttpTest {
         check(capsFirst == capsSecond, "read response cache serves the same serialized result");
         JSONObject caps = new JSONObject(body(capsFirst));
         check("satori-qq".equals(caps.optString("adapter")) && "red".equals(caps.optString("platform")), "capabilities names the adapter");
+        check("satori-link/v1".equals(caps.optString("contract")), "capabilities carries contract version");
         check(caps.getJSONArray("standard_methods").length() > 20, "capabilities lists the standard methods");
-        check(caps.getJSONObject("limits").getLong("upload_bytes") == HttpServer.MAX_UPLOAD_BYTES, "capabilities states the upload limit");
+        check(caps.getJSONArray("methods").length() == caps.getJSONArray("standard_methods").length(), "capabilities contract methods alias");
+        check(caps.getJSONArray("events").length() == caps.getJSONArray("event_types").length(), "capabilities contract events alias");
+        check(caps.getJSONArray("elements").length() == caps.getJSONArray("message_elements").length(), "capabilities contract elements alias");
+        JSONObject limits = caps.getJSONObject("limits");
+        check(limits.getLong("upload_bytes") == HttpServer.MAX_UPLOAD_BYTES, "capabilities states the upload limit");
+        check(limits.getLong("inline_media_bytes") > 0 && limits.getInt("message_elements") == 8, "capabilities states contract limits");
+        check(limits.getInt("messages_per_request") == 16 && limits.getLong("send_timeout_ms") == 30_000L, "capabilities states send limits");
         check(caps.getJSONArray("event_types").length() > 5 && caps.getJSONArray("message_elements").length() > 5, "capabilities lists events and elements");
 
         // resource.md 代理路由：不需要任何头。非法 URL 400；内部链接格式不对 400；登录不存在 404；
@@ -111,6 +132,12 @@ public final class HubHttpTest {
         check(packets.size() == 2, "READY then the event");
         JSONObject event = packets.get(1).getJSONObject("body");
         check("message-created".equals(event.getString("type")), "message-created");
+        check("satori-link/v1".equals(event.optString("contract")), "event carries contract version");
+        check("satori-link/v1".equals(packets.get(0).getJSONObject("body").optString("contract")), "READY carries contract version");
+        check(packets.get(0).getJSONObject("body").getJSONObject("session").getLong("epoch") > 0, "READY carries session epoch");
+        check(event.getJSONObject("session").getLong("epoch") > 0, "event carries session epoch");
+        check(event.getLong("sequence") == event.getLong("sn"), "event contract sequence matches sn");
+        check(event.getLong("timestamp_ms") == 1_000_000L, "event timestamp uses milliseconds");
         for (String key : new String[]{"channel", "guild", "user", "member"}) {
             check(event.has(key), "event has " + key);
             check(!event.getJSONObject("message").has(key), "message has no " + key);

@@ -21,6 +21,8 @@ JSON_JAR=$R/libs/json.jar
 OUT=${SATORI_QQ_OUT:-$R/build}
 CLASSES=$OUT/test-classes
 
+python3 "$R/tests/satori_contract.py"
+
 if [ ! -f "$ANDROID_JAR" ]; then
   echo "missing $ANDROID_JAR" >&2
   exit 1

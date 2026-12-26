@@ -53,6 +53,13 @@ public final class HttpServerTest {
                     return HttpServer.HttpResult.error(503, "session_stabilizing", "wait",
                             Collections.singletonMap("Retry-After", "3"));
                 }
+                if ("/rate".equals(req.path)) {
+                    return HttpServer.HttpResult.error(429, "outbound_rate_limited", "slow down",
+                            Collections.singletonMap("Retry-After", "4"));
+                }
+                if ("/unknown".equals(req.path)) {
+                    return HttpServer.HttpResult.error(503, "send_unknown", "send outcome unknown", null);
+                }
                 return null;
             }
             @Override public boolean streams(String method, String path) { return "/sink".equals(path); }
@@ -72,17 +79,39 @@ public final class HttpServerTest {
         check(later.contains("Retry-After: 3\r\n"), "Retry-After header");
         JSONObject laterBody = new JSONObject(later.substring(later.indexOf("\r\n\r\n") + 4));
         check("session_stabilizing".equals(laterBody.getString("code")) && laterBody.has("message"), "503 body has code and message");
+        check("satori-link/v1".equals(laterBody.optString("contract")), "503 body carries contract version");
+        check("temporarily_unavailable".equals(laterBody.optString("category")), "503 category");
+        check("safe_after_delay".equals(laterBody.optString("retry_class")), "503 retry class");
+        check(laterBody.optLong("retry_after_ms") == 3000L, "503 retry_after_ms from Retry-After header");
+        check(!laterBody.optString("diagnostic_ref").isEmpty(), "503 diagnostic_ref");
+
+        String rate = raw(port, "POST /rate HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
+        JSONObject rateBody = new JSONObject(rate.substring(rate.indexOf("\r\n\r\n") + 4));
+        check("rate_limited".equals(rateBody.optString("category")), "429 category");
+        check("safe_after_delay".equals(rateBody.optString("retry_class")), "429 retry class");
+        check(rateBody.optLong("retry_after_ms") == 4000L, "429 retry_after_ms");
+
+        String unknown = raw(port, "POST /unknown HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n");
+        JSONObject unknownBody = new JSONObject(unknown.substring(unknown.indexOf("\r\n\r\n") + 4));
+        check("outcome_unknown".equals(unknownBody.optString("category")), "unknown send category");
+        check("unknown_outcome".equals(unknownBody.optString("retry_class")), "unknown send retry class");
+        check(!unknownBody.optString("diagnostic_ref").isEmpty(), "unknown send diagnostic_ref");
+        check(!unknownBody.has("retry_after_ms"), "unknown outcome carries no retry delay");
 
         String missing = raw(port, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
         check(missing.startsWith("HTTP/1.1 404"), "unrouted is 404");
-        check("not_found".equals(new JSONObject(missing.substring(missing.indexOf("\r\n\r\n") + 4)).getString("code")),
-                "404 body is JSON with a default code");
+        JSONObject missingBody = new JSONObject(missing.substring(missing.indexOf("\r\n\r\n") + 4));
+        check("not_found".equals(missingBody.getString("code")), "404 body is JSON with a default code");
+        check("invalid_target".equals(missingBody.optString("category")), "404 category");
+        check("never".equals(missingBody.optString("retry_class")), "404 retry class");
 
         String big = raw(port, "POST /hello HTTP/1.1\r\nHost: x\r\nContent-Length: " + (HttpServer.MAX_BODY_BYTES + 1L) + "\r\n\r\n");
         check(big.startsWith("HTTP/1.1 413 Payload Too Large"), "oversized body is 413: " + big);
         JSONObject bigBody = new JSONObject(big.substring(big.indexOf("\r\n\r\n") + 4));
         check("payload_too_large".equals(bigBody.getString("code")), "413 code");
         check(bigBody.getString("message").contains(String.valueOf(HttpServer.MAX_UPLOAD_BYTES)), "413 names the file limit");
+        check("invalid_target".equals(bigBody.optString("category")), "413 category");
+        check("never".equals(bigBody.optString("retry_class")), "413 retry class");
 
         // 正文来自文件的一段：长度是这一段的，内容也是。
         String file = raw(port, "GET /file HTTP/1.1\r\nHost: x\r\n\r\n");

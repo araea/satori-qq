@@ -1,0 +1,19 @@
+{
+  "contract": "satori-link/v1",
+  "files": {
+    "README.md": "526de480dfc412bd0f7e201fcf6eb3fe50c9cadadb2942c13479dce843647cce",
+    "schema.json": "d8b85092751e29d121eeb2f0c6a17e7b615ffe55746b4090ca644c013ca35617",
+    "validate.py": "d7e580e9fde7e125a21dc6f2f17ca31bb93ee3c54e37173fb2f70077871476ab",
+    "smoke.py": "e9eecafc205edef27ec58ac0fe422c344043177ec6c337e6c7a409bfe110865c",
+    "fixtures/capability.json": "c00328d7e2df0df2daf9d8ea0001b8c9de1d598da020309d5ff5c57c72bad370",
+    "fixtures/error-categories.json": "bef6d9fa8d97a2bfd71520610471a1eb64840bb86b76f3c8de07ced260915318",
+    "fixtures/event-media.json": "6f87616a6ac90c10beb30c51ce3050c1a8bf9935fb63ebfa64d8dc967936b1d9",
+    "fixtures/event-message.json": "66980bbd4a5a6aa6f97bb01b17422ae1f58fb2b8e58858cd7bbb6d6cdc6f018d",
+    "fixtures/pagination.json": "f1934f041152a124ace3509f06dc6d2ed6c5b448b419adeb45475ad4c758f575",
+    "fixtures/ready-qq.json": "e8df8b2dda290144d272fb1404ee5d335f4acb9fd94625b6072f75b4f7c9d372",
+    "fixtures/ready-wechat.json": "a7dbaa8830e26ecef20d003468a2d5c8b9c1bf59605d166dba56aeaf4fdd679a",
+    "fixtures/response-partial.json": "2c8b1605d781d583cf363d9269df2f231df5d4efb3abe2580cb98e588ec8327c",
+    "fixtures/response-unknown.json": "26dc60e4b407aa77e4451a4c5c05c9a3b37b34420ef79035d44e7a72014c01c9",
+    "fixtures/scenarios.json": "d6336ca1cbf1f5c782285842e187728f760dd00878c495b7455be80ace88fa3d"
+  }
+}

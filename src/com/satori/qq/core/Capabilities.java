@@ -289,9 +289,14 @@ final class Capabilities {
         return new JSONObject()
                 // 与 satori-wx 共用的口径：adapter / version / platform / standard_methods / unsupported /
                 // event_types / message_elements / limits。acumen 按它协商，不靠适配器名字猜。
+                .put("contract", "satori-link/v1")
                 .put("adapter", Identity.ADAPTER)
                 .put("version", SatoriHub.APP_VERSION)
                 .put("platform", Identity.PLATFORM)
+                // Contract v1 names the same three lists without adapter-specific prefixes.
+                .put("methods", Identity.standardMethods())
+                .put("events", array("message-created", "message-deleted", "guild-added", "guild-updated", "guild-removed", "channel-added", "channel-updated", "channel-removed", "guild-member-added", "guild-member-updated", "guild-member-removed", "reaction-added", "reaction-removed", "friend-request", "guild-member-request", "guild-request", "internal", "login-updated"))
+                .put("elements", array("text", "at", "sharp", "quote", "emoji", "a", "br", "p", "img", "audio", "video", "file", "message"))
                 .put("standard_methods", Identity.standardMethods())
                 .put("unsupported", array("reaction.clear", "message.update", "channel.create", "channel.delete",
                         "guild.role.create", "guild.role.update", "guild.role.delete"))
@@ -304,7 +309,14 @@ final class Capabilities {
                         "internal", "login-updated"))
                 .put("message_elements", array("text", "at", "sharp", "quote", "emoji", "a", "br", "p",
                         "img", "audio", "video", "file", "message"))
-                .put("limits", new JSONObject().put("upload_bytes", HttpServer.MAX_UPLOAD_BYTES))
+                .put("limits", new JSONObject()
+                        .put("upload_bytes", HttpServer.MAX_UPLOAD_BYTES)
+                        .put("inline_media_bytes", 12L << 20)
+                        .put("inline_image_bytes", 8L << 20)
+                        .put("message_elements", 8)
+                        .put("messages_per_request", 16)
+                        .put("images_per_message", 4)
+                        .put("send_timeout_ms", 30_000))
                 .put("actions", actions)
                 // 机器可读的目录：一条能力一行。客户端照它把所有动作摆给模型，
                 // 不必为每一条手写工具 Schema（见 docs/SATORI_SUPPORT.md）。

@@ -57,7 +57,22 @@ final class Identity {
                 .put("hidden", false)
                 .put("self_id", String.valueOf(selfUin()))
                 .put("user", Codec.user(selfUin(), qq.selfNick(), ""))
-                .put("features", features);
+                .put("features", features)
+                .put("platform_profile", platformProfile());
+    }
+
+
+    static JSONObject platformProfile() throws Exception {
+        return new JSONObject()
+                .put("platform", PLATFORM)
+                .put("adapter", ADAPTER)
+                .put("aliases", new JSONArray().put("qq").put("red"))
+                .put("private_prefix", "private:")
+                .put("group_prefix", "")
+                .put("avatar_template", "https://q.qlogo.cn/headimg_dl?dst_uin={id}&spec=640")
+                .put("self_chat", "self_id")
+                .put("peer_reject_prefixes", new JSONArray().put("wxid_").put("gh_"))
+                .put("peer_reject_suffixes", new JSONArray().put("@chatroom"));
     }
 
     /** 事件里重复出现的 login 每条约 200 字节；按账号昵称缓存，事件热路径不再每条约 JSON。 */

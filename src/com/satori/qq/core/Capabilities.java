@@ -293,6 +293,7 @@ final class Capabilities {
                 .put("adapter", Identity.ADAPTER)
                 .put("version", SatoriHub.APP_VERSION)
                 .put("platform", Identity.PLATFORM)
+                .put("platform_profile", Identity.platformProfile())
                 // Contract v1 names the same three lists without adapter-specific prefixes.
                 .put("methods", Identity.standardMethods())
                 .put("events", array("message-created", "message-deleted", "guild-added", "guild-updated", "guild-removed", "channel-added", "channel-updated", "channel-removed", "guild-member-added", "guild-member-updated", "guild-member-removed", "reaction-added", "reaction-removed", "friend-request", "guild-member-request", "guild-request", "internal", "login-updated"))

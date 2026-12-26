@@ -8,6 +8,8 @@ import com.satori.qq.satori.Elements;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -22,6 +24,7 @@ final class Messages {
     private final History history;
     private final Events events;
     private final MessageFreshness freshness;
+    private final Map<String, JSONArray> idempotent = new ConcurrentHashMap<>();
 
     Messages(QQClient qq, Identity identity, Lookup lookup, Resources resources, Sender sender,
              Forwards forwards, History history, Events events, MessageFreshness freshness) {
@@ -37,6 +40,11 @@ final class Messages {
     }
 
     JSONArray create(JSONObject p) throws Exception {
+        String idem = p.optString("idempotency_key", "").trim();
+        if (!idem.isEmpty()) {
+            JSONArray cached = idempotent.get(idem);
+            if (cached != null) return new JSONArray(cached.toString());
+        }
         String channelId = p.optString("channel_id", "");
         if (channelId.isEmpty()) throw ApiError.badRequest("missing channel_id");
         boolean group = !Codec.isPrivateChannel(channelId);
@@ -85,6 +93,10 @@ final class Messages {
             L.d("message.create: skipped stale conditional send");
         } finally {
             sender.condition(null);
+        }
+        if (!idem.isEmpty()) {
+            if (idempotent.size() >= 1024) idempotent.clear();
+            idempotent.put(idem, new JSONArray(result.toString()));
         }
         return result;
     }

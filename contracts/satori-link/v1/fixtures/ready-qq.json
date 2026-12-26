@@ -1,15 +1,109 @@
 {
-  "contract": "satori-link/v1", "kind": "ready", "layer": "standard",
-  "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 0, "timestamp_ms": 1766742000000,
+  "contract": "satori-link/v1",
+  "kind": "ready",
+  "layer": "standard",
+  "session": {
+    "id": "qq-session-01",
+    "epoch": 7
+  },
+  "sequence": 0,
+  "timestamp_ms": 1766742000000,
   "payload": {
     "ready": true,
-    "logins": [{"login_id": "red:10001", "self_id": "10001", "platform": "red", "adapter": "satori-qq", "status": "online", "session_epoch": 7, "user": {"id": "10001", "name": "Acumen QQ"}}],
+    "logins": [
+      {
+        "login_id": "red:10001",
+        "self_id": "10001",
+        "platform": "red",
+        "adapter": "satori-qq",
+        "status": "online",
+        "session_epoch": 7,
+        "user": {
+          "id": "10001",
+          "name": "Acumen QQ"
+        },
+        "platform_profile": {
+          "platform": "red",
+          "adapter": "satori-qq",
+          "aliases": [
+            "qq",
+            "red"
+          ],
+          "private_prefix": "private:",
+          "group_prefix": "",
+          "avatar_template": "https://q.qlogo.cn/headimg_dl?dst_uin={id}&spec=640",
+          "self_chat": "self_id",
+          "peer_reject_prefixes": [
+            "wxid_",
+            "gh_"
+          ],
+          "peer_reject_suffixes": [
+            "@chatroom"
+          ]
+        }
+      }
+    ],
     "capabilities": {
-      "methods": ["login.get", "message.get", "message.list", "message.create", "upload.create", "guild.member.list"],
-      "events": ["message-created", "message-deleted", "guild-member-added", "login-updated"],
-      "elements": ["text", "at", "img", "audio", "video", "file", "quote", "emoji"],
-      "actions": ["poke", "title_wear"], "unsupported": ["reaction.clear", "channel.create"],
-      "limits": {"upload_bytes": 52428800, "inline_media_bytes": 12582912, "inline_image_bytes": 8388608, "message_elements": 8, "messages_per_request": 16, "images_per_message": 4, "send_timeout_ms": 30000}
+      "methods": [
+        "login.get",
+        "message.get",
+        "message.list",
+        "message.create",
+        "upload.create",
+        "guild.member.list"
+      ],
+      "events": [
+        "message-created",
+        "message-deleted",
+        "guild-member-added",
+        "login-updated"
+      ],
+      "elements": [
+        "text",
+        "at",
+        "img",
+        "audio",
+        "video",
+        "file",
+        "quote",
+        "emoji"
+      ],
+      "actions": [
+        "poke",
+        "title_wear"
+      ],
+      "unsupported": [
+        "reaction.clear",
+        "channel.create"
+      ],
+      "limits": {
+        "upload_bytes": 52428800,
+        "inline_media_bytes": 12582912,
+        "inline_image_bytes": 8388608,
+        "message_elements": 8,
+        "messages_per_request": 16,
+        "images_per_message": 4,
+        "send_timeout_ms": 30000
+      },
+      "platform_profile": {
+        "platform": "red",
+        "adapter": "satori-qq",
+        "aliases": [
+          "qq",
+          "red"
+        ],
+        "private_prefix": "private:",
+        "group_prefix": "",
+        "avatar_template": "https://q.qlogo.cn/headimg_dl?dst_uin={id}&spec=640",
+        "self_chat": "self_id",
+        "peer_reject_prefixes": [
+          "wxid_",
+          "gh_"
+        ],
+        "peer_reject_suffixes": [
+          "@chatroom"
+        ]
+      }
     }
   }
 }

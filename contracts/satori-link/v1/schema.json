@@ -5,153 +5,863 @@
   "description": "Versioned host/adapter contract. All *_ms values are Unix epoch milliseconds and all *_bytes values are bytes.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["contract", "kind", "layer", "session", "sequence", "timestamp_ms", "payload"],
+  "required": [
+    "contract",
+    "kind",
+    "layer",
+    "session",
+    "sequence",
+    "timestamp_ms",
+    "payload"
+  ],
   "properties": {
-    "contract": {"const": "satori-link/v1"},
-    "kind": {"enum": ["ready", "event", "request", "response", "capability", "replay"]},
-    "layer": {"$ref": "#/$defs/layer"},
-    "session": {"$ref": "#/$defs/session"},
-    "sequence": {"$ref": "#/$defs/sequence"},
-    "timestamp_ms": {"$ref": "#/$defs/time_ms"},
-    "event_id": {"$ref": "#/$defs/non_empty"},
-    "idempotency_key": {"$ref": "#/$defs/idempotency_key"},
-    "payload": {"type": "object"},
-    "error": {"$ref": "#/$defs/error"},
-    "diagnostic_ref": {"$ref": "#/$defs/non_empty"}
+    "contract": {
+      "const": "satori-link/v1"
+    },
+    "kind": {
+      "enum": [
+        "ready",
+        "event",
+        "request",
+        "response",
+        "capability",
+        "replay"
+      ]
+    },
+    "layer": {
+      "$ref": "#/$defs/layer"
+    },
+    "session": {
+      "$ref": "#/$defs/session"
+    },
+    "sequence": {
+      "$ref": "#/$defs/sequence"
+    },
+    "timestamp_ms": {
+      "$ref": "#/$defs/time_ms"
+    },
+    "event_id": {
+      "$ref": "#/$defs/non_empty"
+    },
+    "idempotency_key": {
+      "$ref": "#/$defs/idempotency_key"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "error": {
+      "$ref": "#/$defs/error"
+    },
+    "diagnostic_ref": {
+      "$ref": "#/$defs/non_empty"
+    }
   },
   "allOf": [
-    {"if": {"properties": {"kind": {"const": "ready"}}}, "then": {"properties": {"layer": {"const": "standard"}, "payload": {"$ref": "#/$defs/ready"}}}},
-    {"if": {"properties": {"kind": {"const": "event"}}}, "then": {"required": ["event_id"], "properties": {"payload": {"$ref": "#/$defs/event"}}}},
-    {"if": {"properties": {"kind": {"const": "capability"}}}, "then": {"properties": {"payload": {"$ref": "#/$defs/capability"}}}},
-    {"if": {"properties": {"kind": {"const": "response"}}}, "then": {"anyOf": [{"required": ["error"]}, {"required": ["payload"], "properties": {"payload": {"type": "object"}}}]}}
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "ready"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "layer": {
+            "const": "standard"
+          },
+          "payload": {
+            "$ref": "#/$defs/ready"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "event"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "capability"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/capability"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "response"
+          }
+        }
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "required": [
+              "payload"
+            ],
+            "properties": {
+              "payload": {
+                "type": "object"
+              }
+            }
+          }
+        ]
+      }
+    }
   ],
   "$defs": {
-    "non_empty": {"type": "string", "minLength": 1, "maxLength": 512},
-    "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._:/-]+$"},
-    "layer": {"enum": ["standard", "internal", "platform"]},
-    "time_ms": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-    "size_bytes": {"type": "integer", "minimum": 0, "maximum": 1099511627776},
-    "sequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "non_empty": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9._:/-]+$"
+    },
+    "layer": {
+      "enum": [
+        "standard",
+        "internal",
+        "platform"
+      ]
+    },
+    "time_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "session": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "epoch"],
-      "properties": {"id": {"$ref": "#/$defs/non_empty"}, "epoch": {"type": "integer", "minimum": 1, "maximum": 4294967295}}
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "epoch"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
     },
     "login": {
-      "type": "object", "additionalProperties": false,
-      "required": ["login_id", "self_id", "platform", "adapter", "status", "session_epoch", "user"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "login_id",
+        "self_id",
+        "platform",
+        "adapter",
+        "status",
+        "session_epoch",
+        "user"
+      ],
       "properties": {
-        "login_id": {"$ref": "#/$defs/non_empty"}, "self_id": {"$ref": "#/$defs/non_empty"},
-        "platform": {"$ref": "#/$defs/non_empty"}, "adapter": {"$ref": "#/$defs/non_empty"},
-        "status": {"enum": ["online", "offline", "connecting", "unknown"]},
-        "session_epoch": {"type": "integer", "minimum": 1},
-        "user": {"type": "object", "required": ["id"], "properties": {"id": {"$ref": "#/$defs/non_empty"}, "name": {"type": "string"}}, "additionalProperties": true},
-        "capabilities": {"$ref": "#/$defs/capability"}
+        "login_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "self_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "platform": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "adapter": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "status": {
+          "enum": [
+            "online",
+            "offline",
+            "connecting",
+            "unknown"
+          ]
+        },
+        "session_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "user": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/non_empty"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capability"
+        },
+        "platform_profile": {
+          "$ref": "#/$defs/platform_profile"
+        }
       }
     },
     "ready": {
-      "type": "object", "additionalProperties": false,
-      "required": ["ready", "logins", "capabilities"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ready",
+        "logins",
+        "capabilities"
+      ],
       "properties": {
-        "ready": {"const": true},
-        "logins": {"type": "array", "items": {"$ref": "#/$defs/login"}},
-        "capabilities": {"$ref": "#/$defs/capability"},
-        "resume": {"type": "object", "additionalProperties": false, "required": ["accepted", "after_sequence"], "properties": {"accepted": {"type": "boolean"}, "after_sequence": {"$ref": "#/$defs/sequence"}}}
+        "ready": {
+          "const": true
+        },
+        "logins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/login"
+          }
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capability"
+        },
+        "resume": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "accepted",
+            "after_sequence"
+          ],
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            },
+            "after_sequence": {
+              "$ref": "#/$defs/sequence"
+            }
+          }
+        }
       }
     },
     "event": {
-      "type": "object", "additionalProperties": false,
-      "required": ["type", "account_id"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "account_id"
+      ],
       "properties": {
-        "type": {"$ref": "#/$defs/non_empty"}, "account_id": {"$ref": "#/$defs/non_empty"},
-        "message": {"$ref": "#/$defs/message"}, "login": {"$ref": "#/$defs/login"},
-        "payload": {"type": "object"}, "platform_extension": {"type": "object"}
+        "type": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "account_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "message": {
+          "$ref": "#/$defs/message"
+        },
+        "login": {
+          "$ref": "#/$defs/login"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "platform_extension": {
+          "type": "object"
+        }
       }
     },
     "element": {
-      "type": "object", "additionalProperties": false,
-      "required": ["type", "data"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "data"
+      ],
       "properties": {
-        "type": {"enum": ["text", "at", "sharp", "quote", "emoji", "img", "audio", "video", "file", "forward", "br", "p", "unknown"]},
-        "data": {"type": "object"}, "media": {"$ref": "#/$defs/media_ref"}
+        "type": {
+          "enum": [
+            "text",
+            "at",
+            "sharp",
+            "quote",
+            "emoji",
+            "img",
+            "audio",
+            "video",
+            "file",
+            "forward",
+            "br",
+            "p",
+            "unknown"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "media": {
+          "$ref": "#/$defs/media_ref"
+        }
       }
     },
     "message": {
-      "type": "object", "additionalProperties": false,
-      "required": ["message_id", "account_id", "target", "elements", "created_at_ms"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message_id",
+        "account_id",
+        "target",
+        "elements",
+        "created_at_ms"
+      ],
       "properties": {
-        "message_id": {"$ref": "#/$defs/non_empty"}, "account_id": {"$ref": "#/$defs/non_empty"},
-        "sender_id": {"$ref": "#/$defs/non_empty"}, "created_at_ms": {"$ref": "#/$defs/time_ms"},
-        "sequence": {"$ref": "#/$defs/sequence"}, "target": {"$ref": "#/$defs/target"},
-        "elements": {"type": "array", "items": {"$ref": "#/$defs/element"}, "maxItems": 256},
-        "platform_extension": {"type": "object"}
+        "message_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "account_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "sender_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "created_at_ms": {
+          "$ref": "#/$defs/time_ms"
+        },
+        "sequence": {
+          "$ref": "#/$defs/sequence"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "elements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/element"
+          },
+          "maxItems": 256
+        },
+        "platform_extension": {
+          "type": "object"
+        }
       }
     },
     "target": {
-      "type": "object", "additionalProperties": false,
-      "required": ["type", "id"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "id"
+      ],
       "properties": {
-        "type": {"enum": ["private", "group", "channel", "user"]}, "id": {"$ref": "#/$defs/non_empty"},
-        "account_id": {"$ref": "#/$defs/non_empty"}, "group_id": {"$ref": "#/$defs/non_empty"}, "user_id": {"$ref": "#/$defs/non_empty"}
+        "type": {
+          "enum": [
+            "private",
+            "group",
+            "channel",
+            "user"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "account_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "group_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "user_id": {
+          "$ref": "#/$defs/non_empty"
+        }
       }
     },
     "pagination": {
-      "type": "object", "additionalProperties": false,
-      "required": ["items", "limit", "has_more"],
-      "properties": {"items": {"type": "array"}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}, "next_cursor": {"type": "string", "maxLength": 1024}, "has_more": {"type": "boolean"}, "total": {"type": "integer", "minimum": 0}}
-    },
-    "error_category": {"enum": ["unsupported", "temporarily_unavailable", "rate_limited", "outcome_unknown", "permission_denied", "invalid_target", "platform_error"]},
-    "retry_class": {"enum": ["never", "safe", "safe_after_delay", "unknown_outcome"]},
-    "error": {
-      "type": "object", "additionalProperties": false,
-      "required": ["category", "code", "message", "retry_class"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "limit",
+        "has_more"
+      ],
       "properties": {
-        "contract": {"const": "satori-link/v1"},
-        "category": {"$ref": "#/$defs/error_category"}, "code": {"$ref": "#/$defs/non_empty"}, "message": {"$ref": "#/$defs/non_empty"},
-        "retry_class": {"$ref": "#/$defs/retry_class"}, "retry_after_ms": {"type": "integer", "minimum": 0, "maximum": 3600000},
-        "platform_error": {"type": "object"}, "diagnostic_ref": {"$ref": "#/$defs/non_empty"}
+        "items": {
+          "type": "array"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "next_cursor": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "has_more": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "error_category": {
+      "enum": [
+        "unsupported",
+        "temporarily_unavailable",
+        "rate_limited",
+        "outcome_unknown",
+        "permission_denied",
+        "invalid_target",
+        "platform_error"
+      ]
+    },
+    "retry_class": {
+      "enum": [
+        "never",
+        "safe",
+        "safe_after_delay",
+        "unknown_outcome"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "code",
+        "message",
+        "retry_class"
+      ],
+      "properties": {
+        "contract": {
+          "const": "satori-link/v1"
+        },
+        "category": {
+          "$ref": "#/$defs/error_category"
+        },
+        "code": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "message": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "retry_class": {
+          "$ref": "#/$defs/retry_class"
+        },
+        "retry_after_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "platform_error": {
+          "type": "object"
+        },
+        "diagnostic_ref": {
+          "$ref": "#/$defs/non_empty"
+        }
       },
       "allOf": [
-        {"if": {"properties": {"category": {"const": "platform_error"}}}, "then": {"required": ["diagnostic_ref"]}},
-        {"if": {"properties": {"category": {"const": "outcome_unknown"}}}, "then": {"properties": {"retry_class": {"const": "unknown_outcome"}}}},
-        {"if": {"properties": {"category": {"enum": ["unsupported", "permission_denied", "invalid_target"]}}}, "then": {"properties": {"retry_class": {"const": "never"}}}},
-        {"if": {"properties": {"retry_class": {"const": "safe_after_delay"}}}, "then": {"required": ["retry_after_ms"]}}
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "platform_error"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "diagnostic_ref"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "const": "outcome_unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "retry_class": {
+                "const": "unknown_outcome"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "category": {
+                "enum": [
+                  "unsupported",
+                  "permission_denied",
+                  "invalid_target"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "retry_class": {
+                "const": "never"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "retry_class": {
+                "const": "safe_after_delay"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "retry_after_ms"
+            ]
+          }
+        }
       ]
     },
     "capability": {
-      "type": "object", "additionalProperties": false,
-      "required": ["methods", "events", "elements", "actions", "limits", "unsupported"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "methods",
+        "events",
+        "elements",
+        "actions",
+        "limits",
+        "unsupported"
+      ],
       "properties": {
-        "methods": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}, "uniqueItems": true},
-        "events": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}, "uniqueItems": true},
-        "elements": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}, "uniqueItems": true},
-        "actions": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}, "uniqueItems": true},
-        "unsupported": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}, "uniqueItems": true},
-        "limits": {"type": "object", "additionalProperties": false, "required": ["upload_bytes", "inline_media_bytes", "message_elements", "messages_per_request"], "properties": {
-          "upload_bytes": {"$ref": "#/$defs/size_bytes"}, "inline_media_bytes": {"$ref": "#/$defs/size_bytes"}, "inline_image_bytes": {"$ref": "#/$defs/size_bytes"},
-          "message_elements": {"type": "integer", "minimum": 1}, "messages_per_request": {"type": "integer", "minimum": 1}, "images_per_message": {"type": "integer", "minimum": 1}, "send_timeout_ms": {"type": "integer", "minimum": 1}
-        }}
+        "methods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "elements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "upload_bytes",
+            "inline_media_bytes",
+            "message_elements",
+            "messages_per_request"
+          ],
+          "properties": {
+            "upload_bytes": {
+              "$ref": "#/$defs/size_bytes"
+            },
+            "inline_media_bytes": {
+              "$ref": "#/$defs/size_bytes"
+            },
+            "inline_image_bytes": {
+              "$ref": "#/$defs/size_bytes"
+            },
+            "message_elements": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "messages_per_request": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "images_per_message": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "send_timeout_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "platform_profile": {
+          "$ref": "#/$defs/platform_profile"
+        }
       }
     },
     "media_ref": {
-      "type": "object", "additionalProperties": false,
-      "required": ["uri", "mime", "size_bytes"],
-      "properties": {"uri": {"$ref": "#/$defs/non_empty"}, "mime": {"$ref": "#/$defs/non_empty"}, "size_bytes": {"$ref": "#/$defs/size_bytes"}, "name": {"type": "string", "maxLength": 512}, "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "expires_at_ms": {"$ref": "#/$defs/time_ms"}}
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uri",
+        "mime",
+        "size_bytes"
+      ],
+      "properties": {
+        "uri": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "mime": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "expires_at_ms": {
+          "$ref": "#/$defs/time_ms"
+        }
+      }
     },
     "send_receipt": {
-      "type": "object", "additionalProperties": false,
-      "required": ["receipt_id", "idempotency_key", "status", "requested_count", "sent_count", "message_ids", "retry_class"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "receipt_id",
+        "idempotency_key",
+        "status",
+        "requested_count",
+        "sent_count",
+        "message_ids",
+        "retry_class"
+      ],
       "properties": {
-        "receipt_id": {"$ref": "#/$defs/non_empty"}, "idempotency_key": {"$ref": "#/$defs/idempotency_key"},
-        "status": {"enum": ["accepted", "sent", "partial", "failed", "unknown"]}, "requested_count": {"type": "integer", "minimum": 1}, "sent_count": {"type": "integer", "minimum": 0},
-        "message_ids": {"type": "array", "items": {"$ref": "#/$defs/non_empty"}}, "session": {"$ref": "#/$defs/session"}, "sequence": {"$ref": "#/$defs/sequence"},
-        "error": {"$ref": "#/$defs/error"}, "retry_class": {"$ref": "#/$defs/retry_class"}, "diagnostic_ref": {"$ref": "#/$defs/non_empty"}
+        "receipt_id": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/idempotency_key"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "sent",
+            "partial",
+            "failed",
+            "unknown"
+          ]
+        },
+        "requested_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sent_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          }
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "sequence": {
+          "$ref": "#/$defs/sequence"
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "retry_class": {
+          "$ref": "#/$defs/retry_class"
+        },
+        "diagnostic_ref": {
+          "$ref": "#/$defs/non_empty"
+        }
       },
       "allOf": [
-        {"if": {"properties": {"status": {"const": "partial"}}}, "then": {"required": ["error"]}},
-        {"if": {"properties": {"status": {"const": "unknown"}}}, "then": {"required": ["error"], "properties": {"error": {"properties": {"category": {"const": "outcome_unknown"}}}}}},
-        {"if": {"properties": {"status": {"const": "sent"}}}, "then": {"properties": {"retry_class": {"const": "never"}}}}
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "error": {
+                "properties": {
+                  "category": {
+                    "const": "outcome_unknown"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "sent"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "retry_class": {
+                "const": "never"
+              }
+            }
+          }
+        }
       ]
+    },
+    "platform_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "adapter": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty"
+          },
+          "uniqueItems": true
+        },
+        "private_prefix": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "group_prefix": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "avatar_template": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "self_chat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "peer_reject_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "peer_reject_suffixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      }
     }
   }
 }

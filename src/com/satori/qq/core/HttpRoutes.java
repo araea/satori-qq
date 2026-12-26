@@ -99,6 +99,12 @@ final class HttpRoutes {
             String rawAction = internal ? method.substring("internal/".length()) : method;
             String action = policyName(internal, rawAction);
             JSONObject params = internal ? internalBody(req) : body(req);
+            if ("message.create".equals(action)) {
+                String idem = req.header("idempotency-key");
+                if (idem != null && !idem.trim().isEmpty() && !params.has("idempotency_key")) {
+                    params.put("idempotency_key", idem.trim());
+                }
+            }
             boolean multipart = internal && req.header("content-type").toLowerCase(Locale.ROOT)
                     .startsWith("multipart/form-data");
             Policy policy = multipart ? NO_CACHE : policy(internal, action, params);

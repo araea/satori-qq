@@ -186,12 +186,14 @@ final class Events {
         synchronized (lock) {
             if (identified.contains(conn)) return;
             long now = System.currentTimeMillis();
+            JSONObject login = identity.loginFull();
+            login.put("session_epoch", sessionEpoch);
             conn.send(frame(OP_READY, new JSONObject()
                     .put("contract", "satori-link/v1")
                     .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
                     .put("sequence", 0)
                     .put("timestamp_ms", now)
-                    .put("logins", new JSONArray().put(identity.loginFull()))
+                    .put("logins", new JSONArray().put(login))
                     .put("capabilities", Capabilities.build())
                     .put("proxy_urls", new JSONArray())
                     .put("satori_qq", new JSONObject().put("session_id", session).put("session_epoch", sessionEpoch).put("sn", sn.get()))).toString());
@@ -540,7 +542,7 @@ final class Events {
                         .put("timestamp", now)
                         .put("timestamp_ms", now)
                         .put("type", "login-updated")
-                        .put("login", identity.loginFull());
+                        .put("login", identity.loginFull().put("session_epoch", sessionEpoch));
                 byte[] bodyJson = Json.bytes(body);
                 byte[] json = eventFrame(bodyJson);
                 for (WsConn c : identified) c.sendJsonBytes(json);

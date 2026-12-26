@@ -1,6 +1,7 @@
 package com.satori.qq.qq;
 
 import com.satori.qq.L;
+import com.satori.qq.core.ApiError;
 import com.satori.qq.core.MsgStore;
 import com.satori.qq.core.Notices;
 import java.io.File;
@@ -54,8 +55,9 @@ public final class Convert {
                 }
             } catch (Throwable e) {
                 L.e("toElements seg " + type, e);
+                if (e instanceof IllegalArgumentException iae) throw iae;
                 if ("record".equals(type) || "video".equals(type) || "file".equals(type)
-                        || "image".equals(type)) {
+                        || "image".equals(type) || "mface".equals(type) || "face".equals(type)) {
                     throw (e instanceof RuntimeException failure) ? failure
                             : new IllegalStateException(type + " send failed", e);
                 }
@@ -71,6 +73,7 @@ public final class Convert {
                         || "file".equals(type)) media = true;
             }
             if (media) throw new IllegalStateException("media send produced no elements");
+            if (arr.length() > 0) throw ApiError.badRequest("message elements produced nothing sendable");
             addText(out, "");
         }
         return out;
@@ -289,16 +292,36 @@ public final class Convert {
 
     /** Market face (商城表情) -> KELEMTYPEMARKETFACE(11). */
     private void addMface(ArrayList<Object> out, JSONObject d) {
+        String emojiId = optAny(d, "emoji_id", "emojiId", "id");
+        if (emojiId.isEmpty()) throw ApiError.badRequest("mface requires non-empty emoji_id");
+        long pkgId = parseLong(optAny(d, "emoji_package_id", "emojiPackageId", "package_id"));
+        String key = optAny(d, "key");
+        String summary = optAny(d, "summary", "face_name", "faceName");
+        if (summary.isEmpty()) summary = "[表情]";
         try {
             Object e = newElement(11);
             Object mf = ref.neu(MARKET_FACE_ELEMENT);
-            ref.set(mf, "emojiId", d.optString("emoji_id", ""));
-            ref.set(mf, "emojiPackageId", (int) parseLong(d.optString("emoji_package_id", "0")));
-            ref.set(mf, "key", d.optString("key", ""));
-            ref.set(mf, "faceName", d.optString("summary", "[表情]"));
+            ref.set(mf, "emojiId", emojiId);
+            ref.set(mf, "emojiPackageId", (int) pkgId);
+            ref.set(mf, "key", key);
+            ref.set(mf, "faceName", summary);
             ref.set(e, "marketFaceElement", mf);
             out.add(e);
-        } catch (Throwable t) { L.e("addMface", t); }
+        } catch (Throwable t) {
+            L.e("addMface", t);
+            throw (t instanceof RuntimeException failure) ? failure
+                    : new IllegalStateException("mface element build failed", t);
+        }
+    }
+
+    private static String optAny(JSONObject d, String... keys) {
+        for (String k : keys) {
+            Object v = d.opt(k);
+            if (v == null || v == JSONObject.NULL) continue;
+            String s = String.valueOf(v).trim();
+            if (!s.isEmpty() && !"null".equals(s)) return s;
+        }
+        return "";
     }
 
     /** Poke (戳一戳) as a FaceElement -> KELEMTYPEFACE(6). */

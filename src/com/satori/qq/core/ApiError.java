@@ -47,6 +47,21 @@ public final class ApiError extends RuntimeException {
     /** 进了 QQ 内核之后失败。 */
     public static ApiError failed(String message) { return new ApiError(1500, null, message, 0); }
 
+    /** 内核明确拒收（非结果不明）：HTTP 400，参数/内容问题，不算内核不健康、不开熔断。 */
+    public static ApiError sendRejected(String message) {
+        return new ApiError(1400, "send_rejected", message, 0);
+    }
+
+    /** 发送结果不明（code=-2 确认超时）：HTTP 503 send_unknown，只能查历史对账，绝不能盲重发。 */
+    public static ApiError sendUnknown(String message) {
+        return new ApiError(1503, "send_unknown", message, 0);
+    }
+
+    /** 富媒体在交给 QQ 分发之前上传失败：HTTP 503，可安全稍后重试，不开熔断。 */
+    public static ApiError mediaTransferFailed(String message, int retryAfter) {
+        return new ApiError(1503, "media_transfer_failed", message, retryAfter);
+    }
+
     /** 群管类操作的统一收口：内核没答应就是失败。 */
     static void require(QQClient.OpResult result) {
         if (result == null || !result.ok()) {

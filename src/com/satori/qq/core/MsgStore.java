@@ -1,9 +1,11 @@
 package com.satori.qq.core;
 
+import java.io.File;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -75,21 +77,25 @@ public final class MsgStore {
     private final Map<String, Long> uid2uin = new ConcurrentHashMap<>();
     private final Map<String, String> roles = new ConcurrentHashMap<>();
 
-    private final AtomicInteger resourceSeq = new AtomicInteger(1);
-    private final Map<String, Resource> resources = new ConcurrentHashMap<>();
-    private final ArrayDeque<String> resourceOrder = new ArrayDeque<>();
-    private static final int RESOURCE_CAP = 4000;
+    private final ResourceIndex resourceIndex;
 
     /** Never expose the previous login's message/resource cache after switching accounts. */
     public synchronized void clear() {
         byId.clear(); byMsgId.clear(); order.clear();
         uin2uid.clear(); uid2uin.clear(); roles.clear();
-        resources.clear(); resourceOrder.clear();
+        resourceIndex.clear();
         channelVersions.clear();
         channelEpoch.incrementAndGet();
         messageVersion.incrementAndGet();
         directoryVersion.incrementAndGet();
         loginVersion.incrementAndGet();
+    }
+
+    public MsgStore() { this(null); }
+
+    /** @param persistenceDir directory for durable resource handle index; null keeps memory-only. */
+    public MsgStore(File persistenceDir) {
+        this.resourceIndex = new ResourceIndex(persistenceDir);
     }
 
     public long messageVersion() { return messageVersion.get(); }
@@ -261,42 +267,28 @@ public final class MsgStore {
     }
 
     /** Register a resource and return the exact opaque id exposed in the message segment. */
-    public synchronized String putResource(String type, String preferredId, String path,
-                                           String url, String name, long size) {
-        String id = jsonSafeResourceId(preferredId) ? preferredId.trim() : "";
-        if (id.isEmpty()) id = "satori-res:" + type + ":" + resourceSeq.getAndIncrement();
-        Resource r = resources.get(id);
-        if (r == null) {
-            r = new Resource();
-            r.id = id;
-            resources.put(id, r);
-            resourceOrder.addLast(id);
-        }
-        r.type = type == null ? "file" : type;
-        if (path != null && !path.isEmpty()) r.path = path;
-        if (url != null && !url.isEmpty()) r.url = url;
-        if (name != null && !name.isEmpty()) r.name = name;
-        if (size > 0) r.size = size;
-        r.learnedAt = System.currentTimeMillis();
-        while (resourceOrder.size() > RESOURCE_CAP) {
-            String old = resourceOrder.pollFirst();
-            if (old != null) resources.remove(old);
-        }
-        return id;
+    public String putResource(String type, String preferredId, String path,
+                              String url, String name, long size) {
+        return resourceIndex.put(type, preferredId, path, url, name, size);
     }
 
     public Resource getResource(String id) {
-        return id == null ? null : resources.get(id.trim());
+        return resourceIndex.get(id);
     }
 
-    public synchronized void attachResourceContext(String id, int chatType, String peerUid,
-                                                   long msgId, long elementId, long fileModelId) {
-        Resource r = getResource(id);
-        if (r == null) return;
-        r.chatType = chatType;
-        r.peerUid = peerUid == null ? "" : peerUid;
-        r.msgId = msgId;
-        r.elementId = elementId;
-        r.fileModelId = fileModelId;
+    /** Persist path/url/size updates learned after a background download. */
+    public void saveResource(Resource r) {
+        resourceIndex.save(r);
+    }
+
+    public void attachResourceContext(String id, int chatType, String peerUid,
+                                      long msgId, long elementId, long fileModelId) {
+        resourceIndex.attachContext(id, chatType, peerUid, msgId, elementId, fileModelId);
+    }
+
+    /** Local temp paths still backing live resource handles (never delete under them). */
+    public Set<String> protectedResourcePaths() {
+        return resourceIndex.protectedPaths();
     }
 }
+

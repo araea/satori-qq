@@ -59,7 +59,7 @@ public final class Main {
             EnvProbe.hold(host);
             Keepalive.setEnabled(cfg.enabled);
             L.i("bridge loading in process " + process);
-            MsgStore store = new MsgStore();
+            MsgStore store = new MsgStore(Paths.dir());
             QQClient qq = new QQClient(host, true, app);
             SatoriHub hub = new SatoriHub(cfg, qq, store);
             hub.start();

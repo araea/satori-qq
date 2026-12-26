@@ -279,10 +279,14 @@ public final class Codec {
                     segs.put(seg("face", new JSONObject()
                             .put("id", String.valueOf("dice".equals(t) ? DICE_FACE : RPS_FACE))));
                     break;
-                case "mface":
+                case "mface": {
                     copyAttrs(el, d);
+                    if (d.optString("emoji_id", "").isEmpty() && !d.optString("id", "").isEmpty()) {
+                        d.put("emoji_id", d.optString("id", ""));
+                    }
                     segs.put(seg("mface", d));
                     break;
+                }
                 case "poke":
                     copyAttrs(el, d);
                     segs.put(seg("poke", d));

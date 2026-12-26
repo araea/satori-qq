@@ -113,10 +113,33 @@ final class Sender {
 
     /** QQ's wording for an upload that never left the device; the send failed before dispatch. */
     private static boolean isMediaTransferFailure(QQClient.SendResult r) {
-        if (r == null || r.code == 0 || r.code == -2 || r.msg == null) return false;
-        String m = r.msg.toLowerCase(Locale.ROOT);
+        return r != null && isMediaTransferFailure(r.code, r.msg);
+    }
+
+    static boolean isMediaTransferFailure(int code, String msg) {
+        if (code == 0 || code == -2 || msg == null) return false;
+        String m = msg.toLowerCase(Locale.ROOT);
         return m.contains("rich media") || m.contains("media transfer") || m.contains("upload")
                 || m.contains("富媒体");
+    }
+
+    /** 把内核 sendMsg 非零回调码映射成真实语义的 ApiError（包私有静态便于 JVM 单测锁定）。 */
+    static ApiError classifySendFailure(int code, String msg) {
+        String text = msg == null ? "" : msg.trim();
+        if (code == -2) {
+            return ApiError.sendUnknown("send failed (code=-2): " + text);
+        }
+        if (isMediaTransferFailure(code, msg)) {
+            String detail = text.isEmpty() ? "rich media transfer failed" : text;
+            return ApiError.mediaTransferFailed("media transfer failed (code=" + code + "): " + detail, 2);
+        }
+        String detail = text;
+        if (detail.isEmpty()) {
+            if (code == -13100) detail = "invalid element params (mface/face element rejected)";
+            else if (code == 120) detail = "platform rejected message (content, reply or policy limit)";
+            else detail = "kernel rejected send";
+        }
+        return ApiError.sendRejected("send failed (code=" + code + "): " + detail);
     }
 
     /** True when the outgoing segments carry something QQ has to upload before it can send. */
@@ -150,7 +173,8 @@ final class Sender {
     /** 发出去之后：把这条消息登记进本地存储，给调用方一个能回头引用、撤回的 id。 */
     JSONObject afterSend(QQClient.SendResult r, int chatType, long peerUin, String peerUid, String content)
             throws Exception {
-        if (r.code != 0) throw ApiError.failed("send failed (code=" + r.code + "): " + r.msg);
+        if (r == null) throw ApiError.failed("send failed: no result");
+        if (r.code != 0) throw classifySendFailure(r.code, r.msg);
         String peer = peerUid != null && !peerUid.isEmpty() ? peerUid : String.valueOf(peerUin);
         // 回声（onAddSendMsg / onMsgUpdates）会把真正的 MsgRecord 并入这条登记；这里只落
         // 调用方马上要的 id 与频道，不再同步回查内核。回查过去要做 6 次 getMsgsByMsgId

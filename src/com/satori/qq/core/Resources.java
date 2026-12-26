@@ -136,6 +136,7 @@ final class Resources {
         }
         out.put("file", local != null ? local.getAbsolutePath() : resource.url);
         if (hasUrl) out.put("url", resource.url);
+        store.saveResource(resource);
         return out;
     }
 

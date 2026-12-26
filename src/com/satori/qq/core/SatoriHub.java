@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SatoriHub implements HttpServer.Handler {
     public static final String APP_NAME = "satori-qq";
-    public static final String APP_VERSION = "0.64.1";
+    public static final String APP_VERSION = "0.64.2";
 
     private final Cfg cfg;
     private final QQClient qq;
@@ -32,10 +32,12 @@ public final class SatoriHub implements HttpServer.Handler {
     private final Inbound inbound;
     private final Monitor monitor;
     private final HttpRoutes routes;
+    private final MsgStore store;
 
     public SatoriHub(Cfg cfg, QQClient qq, MsgStore store) {
         this.cfg = cfg;
         this.qq = qq;
+        this.store = store;
         Identity identity = new Identity(qq);
         Convert conv = new Convert(qq, store);
         MessageFreshness freshness = new MessageFreshness();
@@ -79,7 +81,7 @@ public final class SatoriHub implements HttpServer.Handler {
         // 才收，长年不重启的 QQ 就会一直攒着。这里每小时收一次一小时前的，正常发送不受影响。
         Workers.scheduler().scheduleWithFixedDelay(() -> {
             try {
-                int deleted = Media.cleanTemp();
+                int deleted = Media.cleanTemp(store.protectedResourcePaths());
                 if (deleted > 0) L.i("temp media cleaned: " + deleted + " files");
             } catch (Throwable t) {
                 L.e("temp media cleanup", t);

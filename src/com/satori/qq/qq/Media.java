@@ -20,9 +20,11 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /** Media handling: resolve a file spec to a local file, and build a QQ NT PicElement
  *  (QQ uploads the picture automatically on sendMsg once it is copied into the rich-media path). */
@@ -76,6 +78,12 @@ public final class Media {
 
     /** Remove stale module-owned temporary files, never arbitrary QQ cache. */
     public static int cleanTemp() {
+        return cleanTemp(Collections.emptySet());
+    }
+
+    public static int cleanTemp(Set<String> protectedPaths) {
+        Set<String> protect = protectedPaths == null
+                ? Collections.emptySet() : protectedPaths;
         int deleted = 0;
         long cutoff = System.currentTimeMillis() - 60L * 60L * 1000L;
         File[] dirs = new File[]{tempDir(), uploadRecvDir()};
@@ -87,7 +95,8 @@ public final class Media {
                 boolean owned = name.startsWith("ntm") || name.startsWith("satori") || name.startsWith("obpcm")
                         || name.startsWith("obamr") || name.startsWith("obsilk") || name.startsWith("obget")
                         || name.startsWith("obwav") || name.startsWith("obm4a");
-                if (owned && file.isFile() && file.lastModified() < cutoff && file.delete()) deleted++;
+                if (owned && file.isFile() && file.lastModified() < cutoff
+                        && !protect.contains(file.getAbsolutePath()) && file.delete()) deleted++;
             }
         }
         return deleted;

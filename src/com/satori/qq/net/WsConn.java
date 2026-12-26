@@ -63,6 +63,11 @@ public final class WsConn {
         enqueue(0x9, new byte[0]);
     }
 
+    /** Mark an application-level Satori PING; any inbound frame (OP_PONG) proves liveness. */
+    public void markPing() {
+        lastPingMs = System.currentTimeMillis();
+    }
+
     public void send(String text) {
         try {
             enqueue(0x1, text.getBytes("UTF-8"));

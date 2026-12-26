@@ -12,14 +12,13 @@ import com.satori.qq.satori.Codec;
 import com.satori.qq.satori.Multipart;
 import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.Arrays;
+import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -43,10 +42,12 @@ final class HttpRoutes {
     private final Dispatcher dispatcher;
     private final Monitor monitor;
     private final Webhooks webhooks;
+    private final Events events;
 
     HttpRoutes(Cfg cfg, QQClient qq, Identity identity, MsgStore store, Resources resources, OutboundGate gate,
-               Dispatcher dispatcher, Monitor monitor, Webhooks webhooks) {
+               Dispatcher dispatcher, Monitor monitor, Webhooks webhooks, Events events) {
         this.webhooks = webhooks;
+        this.events = events;
         this.cfg = cfg;
         this.qq = qq;
         this.identity = identity;
@@ -104,6 +105,22 @@ final class HttpRoutes {
                 if (idem != null && !idem.trim().isEmpty() && !params.has("idempotency_key")) {
                     params.put("idempotency_key", idem.trim());
                 }
+            }
+            boolean contractMode = !req.header("x-satori-contract").isEmpty()
+                    || req.header("accept").toLowerCase(Locale.ROOT).contains("application/vnd.satori-link+json");
+            if (!internal && "message.create".equals(method) && contractMode) {
+                Object data;
+                try {
+                    data = gate.guarded(method, () -> dispatcher.createMessage(params, true));
+                } catch (ApiError e) {
+                    if (e.http() == 400 && !"send_rejected".equals(e.slug)) throw e;
+                    int sent = e.sentCount;
+                    int requested = e.requestedCount > 0 ? e.requestedCount : Math.max(1, sent + 1);
+                    data = SendReceipts.errorEnvelope(events, params.optString("idempotency_key", ""),
+                            e, requested, sent, e.sentIds);
+                }
+                touchAfterWrite(false, "message.create", params);
+                return json(data);
             }
             boolean multipart = internal && req.header("content-type").toLowerCase(Locale.ROOT)
                     .startsWith("multipart/form-data");
@@ -454,14 +471,25 @@ final class HttpRoutes {
         return false;
     }
 
+    private static boolean constantTimeEquals(String expected, String given) {
+        if (expected == null) expected = "";
+        if (given == null) given = "";
+        byte[] a = expected.getBytes(StandardCharsets.UTF_8);
+        byte[] b = given.getBytes(StandardCharsets.UTF_8);
+        return a.length == b.length && MessageDigest.isEqual(a, b);
+    }
+
     private boolean authorized(HttpReq req) {
         if (cfg.token == null || cfg.token.isEmpty()) return true;
         String auth = req.header("authorization");
-        if (auth.regionMatches(true, 0, "Bearer ", 0, 7) && cfg.token.equals(auth.substring(7).trim())) return true;
+        if (auth.regionMatches(true, 0, "Bearer ", 0, 7)
+                && constantTimeEquals(cfg.token, auth.substring(7).trim())) return true;
         for (String part : req.query.split("&")) {
             int eq = part.indexOf('=');
-            if (eq > 0 && "access_token".equals(part.substring(0, eq)) && cfg.token.equals(part.substring(eq + 1))) {
-                return true;
+            if (eq > 0 && "access_token".equals(part.substring(0, eq))) {
+                String given = part.substring(eq + 1);
+                try { given = URLDecoder.decode(given, "UTF-8"); } catch (Exception ignore) {}
+                if (constantTimeEquals(cfg.token, given)) return true;
             }
         }
         return false;
@@ -568,11 +596,22 @@ final class HttpRoutes {
                 }
             }
             JSONObject out = new JSONObject();
+            JSONObject files = new JSONObject();
             for (Multipart.Part part : parts) {
-                File file = Media.adoptUpload(part.file, part.filename, part.contentType);
+                String filename = part.filename == null || part.filename.isEmpty() ? "upload.bin" : part.filename;
+                File file = Media.adoptUpload(part.file, filename, part.contentType);
                 part.file = null;
-                out.put(part.name, resources.publish(kindOf(part.contentType), file, part.filename));
+                JSONObject pub = resources.publishUpload(file, filename, part.contentType, part.sha256);
+                String url = pub.optString("url", "");
+                JSONObject media = pub.optJSONObject("media");
+                out.put(part.name, url);
+                if (media != null) out.put(part.name + "__media", media);
+                JSONObject entry = new JSONObject().put("url", url);
+                if (media != null) entry.put("media", media);
+                files.put(part.name, entry);
+                if (!out.has("file")) out.put("file", url);
             }
+            out.put("files", files);
             return out;
         } finally {
             // Whatever was not adopted (a validation error part-way) must not linger on disk.
@@ -591,7 +630,7 @@ final class HttpRoutes {
     // ------------------------------------------------------------------ 资源回读
 
     private HttpResult asset(String rawId, HttpReq req) {
-        if (rawId == null || rawId.isEmpty()) return HttpResult.error(400, "missing id");
+        if (rawId == null || rawId.isEmpty()) return HttpResult.error(400, "missing id", "missing id", null);
         String id = rawId;
         int q = id.indexOf('?');
         if (q >= 0) id = id.substring(0, q);
@@ -601,40 +640,69 @@ final class HttpRoutes {
             // 解不开就按原样当 id 找
         }
         try {
-            // This unauthenticated browser-facing route only serves opaque ids issued by us.
-            // Direct paths remain accepted by internal/get_resource, never by HTTP GET.
-            if (store.getResource(id) == null) return HttpResult.error(404, "not found");
-            JSONObject res = resources.lookup(new JSONObject().put("file", id), null);
-            String file = res.optString("file", "");
-            File local = file.isEmpty() ? null : new File(file);
-            if (local == null || !local.isFile()) return HttpResult.error(404, "not found");
-            long size = local.length();
-            byte[] head = new byte[32];
-            int headLength;
-            try (FileInputStream in = new FileInputStream(local)) {
-                headLength = Math.max(0, in.read(head));
+            if (store.getResource(id) == null) {
+                return HttpResult.error(404, "media_not_found", "media not found", null);
             }
-            String type = mimeOf(headLength == head.length ? head : Arrays.copyOf(head, headLength),
-                    local.getName(), res.optString("resource_type", ""));
+            JSONObject resolved = resources.lookup(new JSONObject().put("file", id), null);
+            String file = resolved.optString("file", "");
+            File local = file.isEmpty() ? null : new File(file);
+            if (local == null || !local.isFile()) {
+                return HttpResult.error(404, "media_not_found", "media not found", null);
+            }
+            String uri = identity.assetBase() + id;
+            JSONObject media = resources.mediaRef(store.getResource(id), local, uri);
+            long size = media.optLong("size_bytes", local.length());
+            String owner = media.optString("owner_login", "");
+            String mime = media.optString("mime", "application/octet-stream");
+            String filename = media.optString("filename", local.getName());
+            String sha = media.optString("sha256", "");
+            long expires = media.optLong("expires_at_ms", 0);
             Map<String, String> extra = new LinkedHashMap<>();
             extra.put("Access-Control-Allow-Origin", "*");
-            extra.put("Cache-Control", "private, max-age=3600");
+            extra.put("Cache-Control", "private, max-age=60");
             extra.put("Accept-Ranges", "bytes");
+            extra.put("X-Media-Owner", owner);
+            extra.put("X-Media-Max-Bytes", String.valueOf(media.optLong("max_bytes", size)));
+            if (expires > 0) extra.put("X-Media-Expires-At-Ms", String.valueOf(expires));
+            if (!sha.isEmpty()) {
+                extra.put("X-Media-Sha256", sha);
+                extra.put("ETag", "\"" + sha + "\"");
+            }
+            extra.put("Content-Disposition", "inline; filename*=UTF-8''" + percentEncode(filename));
             long[] range = byteRange(req == null ? "" : req.header("range"), size);
             if (range != null && range[0] < 0) {
                 extra.put("Content-Range", "bytes */" + size);
+                resources.noteRejected();
                 return HttpResult.error(416, "range_not_satisfiable",
                         "requested range is outside the " + size + " byte resource", extra);
             }
             if (range != null) {
+                long length = range[1] - range[0] + 1;
+                resources.noteServed(length);
                 extra.put("Content-Range", "bytes " + range[0] + "-" + range[1] + "/" + size);
-                return HttpResult.file(206, type, local, range[0], range[1] - range[0] + 1, extra);
+                return HttpResult.file(206, mime, local, range[0], length, extra);
             }
-            return HttpResult.file(200, type, local, 0, size, extra);
+            resources.noteServed(size);
+            return HttpResult.file(200, mime, local, 0, size, extra);
         } catch (ApiError e) {
-            return HttpResult.error(e.code == 1404 ? 404 : 400, e.getMessage());
+            return HttpResult.error(e.http(), e.slug, e.getMessage(), null);
         } catch (Throwable t) {
-            return HttpResult.error(500, String.valueOf(t));
+            return HttpResult.error(500, "internal_error", String.valueOf(t), null);
+        }
+    }
+
+    private static String percentEncode(String text) {
+        try {
+            StringBuilder out = new StringBuilder();
+            for (byte b : (text == null ? "" : text).getBytes(StandardCharsets.UTF_8)) {
+                int c = b & 0xff;
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                        || c == '.' || c == '_' || c == '-') out.append((char) c);
+                else out.append(String.format("%%%02X", c));
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return "media";
         }
     }
 
@@ -705,15 +773,15 @@ final class HttpRoutes {
             // internal:{platform}/{user.id}/{path}；格式不对 400，找不到登录 404。
             String[] parts = url.substring("internal:".length()).split("/", 3);
             if (parts.length < 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
-                return HttpResult.error(400, "invalid internal url");
+                return HttpResult.error(400, "invalid_internal_url", "invalid internal url", null);
             }
             if (!Identity.PLATFORM.equals(parts[0]) || !String.valueOf(identity.selfUin()).equals(parts[1])) {
-                return HttpResult.error(404, "login or resource not found");
+                return HttpResult.error(404, "login_not_found", "login or resource not found", null);
             }
-            if (!parts[2].startsWith("_tmp/")) return HttpResult.error(404, "unknown internal route");
+            if (!parts[2].startsWith("_tmp/")) return HttpResult.error(404, "media_not_found", "media not found", null);
             String id = parts[2].substring("_tmp/".length());
             if (id.isEmpty() || id.indexOf('/') >= 0 || id.indexOf('\\') >= 0) {
-                return HttpResult.error(400, "invalid internal url");
+                return HttpResult.error(400, "invalid_internal_url", "invalid internal url", null);
             }
             return asset(id, req);
         }
@@ -745,12 +813,12 @@ final class HttpRoutes {
      */
     private HttpResult internalResource(String path, HttpReq req) {
         String[] parts = path.substring("/v1/internal/".length()).split("/", 3);
-        if (parts.length < 3 || parts[2].isEmpty()) return HttpResult.error(404, "not found");
+        if (parts.length < 3 || parts[2].isEmpty()) return HttpResult.error(404, "media_not_found", "media not found", null);
         if (!Identity.PLATFORM.equals(parts[0]) || Identity.isForeignLogin(parts[1], identity.selfUin())) {
             return HttpResult.error(404, "login_not_found", "internal login not found", null);
         }
         // _api is POST-only; anything else under a login is not a resource we publish.
         if (parts[2].startsWith("_tmp/")) return asset(parts[2].substring("_tmp/".length()), req);
-        return HttpResult.error(404, "not found");
+        return HttpResult.error(404, "media_not_found", "media not found", null);
     }
 }

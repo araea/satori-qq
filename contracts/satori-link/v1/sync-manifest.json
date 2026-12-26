@@ -1,19 +1,22 @@
 {
   "contract": "satori-link/v1",
   "files": {
-    "README.md": "526de480dfc412bd0f7e201fcf6eb3fe50c9cadadb2942c13479dce843647cce",
-    "schema.json": "3b9e7b40b13719713f58c21a60b7523a306f7da06b0fe340ac77e5fc9fc84311",
-    "validate.py": "d7e580e9fde7e125a21dc6f2f17ca31bb93ee3c54e37173fb2f70077871476ab",
-    "smoke.py": "e9eecafc205edef27ec58ac0fe422c344043177ec6c337e6c7a409bfe110865c",
-    "fixtures/capability.json": "c00328d7e2df0df2daf9d8ea0001b8c9de1d598da020309d5ff5c57c72bad370",
+    "README.md": "e28865a8d03f067c8619fd9d01f77ab2d6b7b00beed850bcd4a138f9d87d9107",
+    "schema.json": "b6f1bc3b334b587aee351ffe7b16922c137314c9f453b83342fe6c78595253ff",
+    "validate.py": "dfd5090877e05e66ea8829060e92bcdc8a1fff5637d43046e36ee40423e96cb6",
+    "smoke.py": "ad2be062f007390ce6b329e7a6b7cdd789246e5450800ab647f7925a13182f81",
+    "fixtures/capability.json": "d3868017961f4cafdc9689454ccc53666a4aec865b33acf832afd0fb473f24b8",
     "fixtures/error-categories.json": "bef6d9fa8d97a2bfd71520610471a1eb64840bb86b76f3c8de07ced260915318",
-    "fixtures/event-media.json": "6f87616a6ac90c10beb30c51ce3050c1a8bf9935fb63ebfa64d8dc967936b1d9",
+    "fixtures/event-media.json": "342f4f610f41034ada0af1c88c4d353b1be166a16daacc5d63f74f28e3da039a",
     "fixtures/event-message.json": "66980bbd4a5a6aa6f97bb01b17422ae1f58fb2b8e58858cd7bbb6d6cdc6f018d",
+    "fixtures/health.json": "c5a79f23e6c0e9998a71bac436e59a82ec5d048dad19ef0ce35c1ee51c4ce676",
+    "fixtures/media-ref.json": "4d5b49b6828401c61a35b23fb115bda1eee21289e807ec265f48e875d4246d3f",
     "fixtures/pagination.json": "f1934f041152a124ace3509f06dc6d2ed6c5b448b419adeb45475ad4c758f575",
-    "fixtures/ready-qq.json": "f3f03c2172c00173361f391e8d6bc6914eaf9a9af33bdf9b28e86864339363b1",
-    "fixtures/ready-wechat.json": "c13ed29a6f99945f6390181f300483fba171000e427d1bc30e3422c7c0706744",
-    "fixtures/response-partial.json": "2c8b1605d781d583cf363d9269df2f231df5d4efb3abe2580cb98e588ec8327c",
-    "fixtures/response-unknown.json": "26dc60e4b407aa77e4451a4c5c05c9a3b37b34420ef79035d44e7a72014c01c9",
-    "fixtures/scenarios.json": "d6336ca1cbf1f5c782285842e187728f760dd00878c495b7455be80ace88fa3d"
+    "fixtures/ready-qq.json": "68da53184a5d1151036e8dc140a1452f338cef234936b780e200e3f15355f3f8",
+    "fixtures/ready-wechat.json": "d344a49c0f786ae928409c038fd9ba0954556680ed29a6ffed2f292980d4861b",
+    "fixtures/response-partial.json": "3fb397955efef9f648981fa4fd77a067358abca16e303644a79caee861251a1b",
+    "fixtures/response-unknown.json": "f19b08812884cb105831b7c9ed4bb91bde325b251336fdd6cbadc22110c1f9de",
+    "fixtures/scenarios.json": "c98072abdfacec5ec07b358f9fca0b39f07a7ec7578c4da802119d46b9fbd5ac",
+    "fixtures/status.json": "9dc7165f29685853b0bea820ac9af6e80041f2f84f45f74318b1e8a1af8eb6c4"
   }
 }

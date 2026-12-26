@@ -8,8 +8,6 @@ import com.satori.qq.satori.Elements;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -24,7 +22,7 @@ final class Messages {
     private final History history;
     private final Events events;
     private final MessageFreshness freshness;
-    private final Map<String, JSONArray> idempotent = new ConcurrentHashMap<>();
+    private final IdempotencyStore ledger = new IdempotencyStore();
 
     Messages(QQClient qq, Identity identity, Lookup lookup, Resources resources, Sender sender,
              Forwards forwards, History history, Events events, MessageFreshness freshness) {
@@ -39,11 +37,12 @@ final class Messages {
         this.freshness = freshness;
     }
 
-    JSONArray create(JSONObject p) throws Exception {
+    /** Contract-mode response: unified SendReceipt envelope (even for failed/partial/unknown). */
+    Object createResult(JSONObject p, boolean contractMode) throws Exception {
         String idem = p.optString("idempotency_key", "").trim();
         if (!idem.isEmpty()) {
-            JSONArray cached = idempotent.get(idem);
-            if (cached != null) return new JSONArray(cached.toString());
+            JSONObject cached = ledger.get(identity.loginId() + "|" + p.optString("channel_id", "") + "|" + idem);
+            if (cached != null) return formatOutcome(cached, contractMode);
         }
         String channelId = p.optString("channel_id", "");
         if (channelId.isEmpty()) throw ApiError.badRequest("missing channel_id");
@@ -57,15 +56,18 @@ final class Messages {
             throw ApiError.badRequest(e.getMessage());
         }
         sender.condition(condition);
-        JSONArray result = new JSONArray();
+        JSONArray messages = new JSONArray();
+        List<String> messageIds = new ArrayList<>();
+        List<List<Elements.El>> sends = new ArrayList<>();
+        for (List<Elements.El> batch : split(Elements.parse(p.optString("content", "")))) {
+            sends.addAll(Batching.splitChunkMedia(batch));
+        }
+        int requested = Math.max(1, sends.size());
+        String finalStatus = "sent";
+        String finalRetry = "never";
+        JSONObject finalError = null;
         try {
-            freshness.check(condition); // after OutboundGuard's queue and minimum interval
-            // 顺媒体（语音/视频/群文件）与别的段落放同一条消息里时 QQ 渲染不出来，
-            // 在这里兼容成几条发出去——见 Batching。
-            List<List<Elements.El>> sends = new ArrayList<>();
-            for (List<Elements.El> batch : split(Elements.parse(p.optString("content", "")))) {
-                sends.addAll(Batching.splitChunkMedia(batch));
-            }
+            freshness.check(condition);
             for (List<Elements.El> batch : sends) {
                 freshness.check(condition);
                 String sentContent = Elements.stringify(batch);
@@ -87,18 +89,70 @@ final class Messages {
                 if (group) msg.put("guild", Codec.guild(peer, ""));
                 msg.put("user", Codec.user(identity.selfUin(), qq.selfNick(), ""))
                         .put("created_at", System.currentTimeMillis());
-                result.put(msg);
+                messages.put(msg);
+                if (!mid.isEmpty()) messageIds.add(mid);
+                else if (sent.has("message_id")) messageIds.add(String.valueOf(sent.opt("message_id")));
             }
         } catch (MessageFreshness.Stale ignored) {
             L.d("message.create: skipped stale conditional send");
+        } catch (ApiError e) {
+            String category = SendReceipts.category(e);
+            finalError = SendReceipts.contractError(e);
+            finalRetry = SendReceipts.retryClass(e, category);
+            int sent = messageIds.size();
+            if (sent > 0) finalStatus = "partial";
+            else if ("outcome_unknown".equals(category)) {
+                finalStatus = "unknown";
+                finalRetry = "unknown_outcome";
+            } else finalStatus = "failed";
+            if ("outcome_unknown".equals(category) && sent == 0) finalRetry = "unknown_outcome";
+            JSONObject receipt = SendReceipts.receipt(idem, finalStatus, Math.max(requested, sent + 1), sent,
+                    messageIds, finalError, finalRetry, events);
+            JSONObject outcome = new JSONObject()
+                    .put("payload", receipt).put("messages", messages);
+            if (!idem.isEmpty() && SendReceipts.shouldStore(finalStatus, finalRetry))
+                ledger.put(identity.loginId() + "|" + channelId + "|" + idem, outcome);
+            // Let OutboundGate see the failure for its circuit/failure accounting; the HTTP layer
+            // converts it into the unified SendReceipt envelope for contract-mode callers.
+            throw e.withProgress(Math.max(requested, sent + 1), sent, messageIds);
         } finally {
             sender.condition(null);
         }
-        if (!idem.isEmpty()) {
-            if (idempotent.size() >= 1024) idempotent.clear();
-            idempotent.put(idem, new JSONArray(result.toString()));
+        JSONObject receipt = SendReceipts.receipt(idem, "sent", Math.max(requested, messageIds.size()),
+                messageIds.size(), messageIds, null, "never", events);
+        SendReceipts.record("sent", "never", "");
+        JSONObject outcome = new JSONObject().put("payload", receipt).put("messages", messages);
+        if (!idem.isEmpty()) ledger.put(identity.loginId() + "|" + channelId + "|" + idem, outcome);
+        return formatOutcome(outcome, contractMode);
+    }
+
+    private Object formatOutcome(JSONObject outcome, boolean contractMode) throws Exception {
+        JSONObject payload = outcome.optJSONObject("payload");
+        JSONArray messages = outcome.optJSONArray("messages");
+        if (contractMode) {
+            JSONObject receipt = payload == null ? new JSONObject() : new JSONObject(payload.toString());
+            String key = receipt.optString("idempotency_key", "");
+            return SendReceipts.envelope(events, key, receipt);
         }
-        return result;
+        if (payload != null) {
+            String status = payload.optString("status", "sent");
+            if (!"sent".equals(status) && !"accepted".equals(status)) {
+                JSONObject err = payload.optJSONObject("error");
+                String code = err == null ? "" : err.optString("code", "");
+                String msg = err == null ? "send " + status : err.optString("message", "send " + status);
+                if ("unknown".equals(status) || "outcome_unknown".equals(code)) throw ApiError.sendUnknown(msg);
+                if ("send_rejected".equals(code)) throw ApiError.sendRejected(msg);
+                if ("session_stabilizing".equals(code)) throw ApiError.stabilizing(1);
+                if ("media_transfer_failed".equals(code)) throw ApiError.mediaTransferFailed(msg, 1);
+                throw ApiError.failed(msg);
+            }
+        }
+        return messages == null ? new JSONArray() : new JSONArray(messages.toString());
+    }
+
+    JSONArray create(JSONObject p) throws Exception {
+        Object result = createResult(p, false);
+        return result instanceof JSONArray a ? a : new JSONArray();
     }
 
     /** 顶层元素拆成要发的几条：{@code <message>} 是分隔符，转发与嵌套 message 各自成条。 */
@@ -123,7 +177,6 @@ final class Messages {
                 }
                 if (!body.isEmpty()) out.add(body);
             }
-            // An empty <message/> is only a separator.
         }
         if (!current.isEmpty()) out.add(current);
         return out;

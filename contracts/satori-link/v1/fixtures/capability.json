@@ -1,10 +1,85 @@
 {
-  "contract": "satori-link/v1", "kind": "capability", "layer": "standard",
-  "session": {"id": "qq-session-01", "epoch": 7}, "sequence": 0, "timestamp_ms": 1766742000000,
+  "contract": "satori-link/v1",
+  "kind": "capability",
+  "layer": "standard",
+  "session": {
+    "id": "qq-session-01",
+    "epoch": 7
+  },
+  "sequence": 0,
+  "timestamp_ms": 1766742000000,
   "payload": {
-    "methods": ["login.get", "message.create", "message.get", "message.list", "upload.create"],
-    "events": ["message-created", "message-deleted", "login-updated"],
-    "elements": ["text", "img", "file"], "actions": ["poke"], "unsupported": ["reaction.clear"],
-    "limits": {"upload_bytes": 52428800, "inline_media_bytes": 12582912, "inline_image_bytes": 8388608, "message_elements": 8, "messages_per_request": 16, "images_per_message": 4, "send_timeout_ms": 30000}
+    "version": 1,
+    "updated_at_ms": 1766742000000,
+    "methods": [
+      "login.get",
+      "message.create",
+      "message.get",
+      "message.list",
+      "upload.create"
+    ],
+    "events": [
+      "message-created",
+      "message-deleted",
+      "login-updated"
+    ],
+    "elements": [
+      "text",
+      "img",
+      "file"
+    ],
+    "actions": [
+      "poke",
+      "media.info"
+    ],
+    "unsupported": [
+      "reaction.clear"
+    ],
+    "limits": {
+      "upload_bytes": 52428800,
+      "media_max_bytes": 52428800,
+      "inline_media_bytes": 12582912,
+      "inline_image_bytes": 8388608,
+      "message_elements": 8,
+      "messages_per_request": 16,
+      "images_per_message": 4,
+      "send_timeout_ms": 30000,
+      "media_ttl_ms": 300000,
+      "media_received_ttl_ms": 604800000,
+      "media_streaming": true,
+      "media_range": true,
+      "replay_events": 4096,
+      "heartbeat_ms": 15000
+    },
+    "platform_profile": {
+      "platform": "red",
+      "adapter": "satori-qq",
+      "aliases": [
+        "qq",
+        "red"
+      ],
+      "private_prefix": "private:",
+      "group_prefix": "",
+      "avatar_template": "https://q.qlogo.cn/headimg_dl?dst_uin={id}&spec=640",
+      "self_chat": "self_id",
+      "peer_reject_prefixes": [
+        "wxid_",
+        "gh_"
+      ],
+      "peer_reject_suffixes": [
+        "@chatroom"
+      ],
+      "official_prefixes": [
+        "openim"
+      ],
+      "official_numeric_prefixes": [
+        "2854",
+        "3889"
+      ]
+    },
+    "platform_extension": {
+      "receipt": "send_receipt"
+    },
+    "digest": "3c7dd3990bdc5d1bc0af4fa487754b2273dd4af91107a5716317c499eade2a09"
   }
 }

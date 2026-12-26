@@ -1,6 +1,9 @@
 package com.satori.qq.core;
 
 import com.satori.qq.qq.QQClient;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -12,12 +15,29 @@ public final class ApiError extends RuntimeException {
     final int code;
     final String slug;
     final int retryAfter;
+    final int sentCount;
+    final int requestedCount;
+    final List<String> sentIds;
 
     private ApiError(int code, String slug, String message, int retryAfter) {
+        this(code, slug, message, retryAfter, 0, 0, Collections.emptyList());
+    }
+
+    private ApiError(int code, String slug, String message, int retryAfter, int requestedCount, int sentCount,
+                     List<String> sentIds) {
         super(message);
         this.code = code;
         this.slug = slug;
         this.retryAfter = retryAfter;
+        this.requestedCount = requestedCount;
+        this.sentCount = sentCount;
+        this.sentIds = sentIds == null ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(sentIds));
+    }
+
+    /** Attach partial-send progress while preserving the machine-readable error classification. */
+    ApiError withProgress(int requested, int sent, List<String> ids) {
+        return new ApiError(code, slug, getMessage(), retryAfter, requested, sent, ids);
     }
 
     int http() {
@@ -40,6 +60,12 @@ public final class ApiError extends RuntimeException {
 
     /** 找不到被点名的对象。 */
     static ApiError notFound(String message) { return new ApiError(1404, null, message, 0); }
+
+    /** 媒体不存在（统一失败语义：404 media_not_found）。 */
+    static ApiError mediaNotFound(String message) { return new ApiError(1404, "media_not_found", message, 0); }
+
+    /** 媒体 TTL 过期（统一失败语义：404 media_expired）。 */
+    static ApiError mediaExpired(String message) { return new ApiError(1404, "media_expired", message, 0); }
 
     /** 请求体超过限额。 */
     static ApiError tooLarge(String message) { return new ApiError(1413, "payload_too_large", message, 0); }

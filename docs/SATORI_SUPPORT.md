@@ -1,3 +1,13 @@
+## 统一契约（0.66.0 / satori-link/v1）
+
+- **鉴权**：HTTP Bearer 或 `access_token` query、WS `op=3` 或 query token，常量时间比较；401/403、WS 4004/4008。
+- **READY/会话/重放**：READY 保留 Satori 顶层字段并携带 `contract/kind/layer/session{id,epoch}/sequence/timestamp_ms/payload{logins,capabilities,resume}`；session epoch 持久化单调、session id 随机；事件带稳定 `event_id`/`sequence`/`timestamp_ms`；`resume` 只接受同 session 且光标在窗口内的回放。
+- **能力快照**：`internal/capabilities` 返回 `digest/version/updated_at_ms/methods/events/elements/actions/unsupported/limits/platform_profile/platform_extension`；平台内核（QQ 9.5.x/内核回调/WebUI 旧字段）隔离在 `platform_extension`，canonical digest 与宿主/微信端一致。
+- **发送回执**：`message.create` 支持 `Idempotency-Key` 与 `X-Satori-Contract: 1`；返回统一 `SendReceipt`（`status`: sent/accepted/partial/unknown/failed，`retry_class`: never/safe_immediate/safe_after_delay/unknown_outcome）；QQ 内核回调、上线稳定期、出站队列、熔断、限频与 outcome unknown 统一映射；幂等账本持久化 24h，部分发送带 `sent_count/message_ids/error`。
+- **统一媒体**：`upload.create` 请求体流式落盘并增量 SHA-256（文件上限见 `limits.upload_bytes`），返回 `MediaRef`（owner_login/mime/filename/size/sha256/max_bytes/streaming/range/ttl_ms/expires_at_ms）；临时上传 TTL 5 分钟、接收媒体 7 天并定期清理；`GET/HEAD /v1/proxy/...` 支持 Range/ETag/`X-Media-Owner`/`X-Media-Sha256`/`Expires`，416 返回 JSON 错误并区分 `media_not_found`/`media_expired`；`internal/media.info` 查询元数据；移除无条件 base64 猜测。
+- **健康/状态/错误**：`GET/HEAD /healthz` 与 `internal/status` 返回公共统计 `contract/ok/version/platform_adapter/capabilities/connections/send/events/heartbeat/media/queue/circuit/uptime_ms` 与 `platform_extension`；错误统一 `{contract,code,message,category,retry_class,retry_after_ms,diagnostic_ref,platform_error}`。
+- 仍适配 QQ 9.5.5（17558）并兼容 9.5.0（17430）。
+
 # Satori v1 接口
 
 列出 QQ 9.5.5（NT，构建 17558）与 9.5.0（17430）已核验的接口、事件与消息元素。

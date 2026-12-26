@@ -1,9 +1,34 @@
 {
-  "contract": "satori-link/v1", "kind": "response", "layer": "standard",
-  "session": {"id": "wx-session-01", "epoch": 1}, "sequence": 10, "timestamp_ms": 1766742000900, "idempotency_key": "acumen:echo:send-10",
+  "contract": "satori-link/v1",
+  "kind": "response",
+  "layer": "standard",
+  "session": {
+    "id": "wx-session-01",
+    "epoch": 1
+  },
+  "sequence": 10,
+  "timestamp_ms": 1766742000900,
+  "idempotency_key": "acumen:echo:send-10",
   "payload": {
-    "receipt_id": "rcpt-10", "idempotency_key": "acumen:echo:send-10", "status": "unknown", "requested_count": 1, "sent_count": 0,
-    "message_ids": [], "session": {"id": "wx-session-01", "epoch": 1}, "sequence": 10, "retry_class": "unknown_outcome",
-    "error": {"category": "outcome_unknown", "code": "confirmation_timeout", "message": "request may have reached the kernel; reconcile before retry", "retry_class": "unknown_outcome", "diagnostic_ref": "diag://wechat/send/10"}
+    "receipt_id": "rcpt-10",
+    "idempotency_key": "acumen:echo:send-10",
+    "status": "unknown",
+    "requested_count": 1,
+    "sent_count": 0,
+    "message_ids": [],
+    "session": {
+      "id": "wx-session-01",
+      "epoch": 1
+    },
+    "sequence": 10,
+    "retry_class": "unknown_outcome",
+    "error": {
+      "category": "outcome_unknown",
+      "code": "confirmation_timeout",
+      "message": "request may have reached the kernel; reconcile before retry",
+      "retry_class": "unknown_outcome",
+      "diagnostic_ref": "diag://wechat/send/10"
+    },
+    "diagnostic_ref": "diag://send/receipt"
   }
 }

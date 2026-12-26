@@ -1,11 +1,16 @@
 package com.satori.qq.core;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.TreeSet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -115,6 +120,98 @@ public final class Json {
         long nextOffset = offset + slice.length();
         if (nextOffset < data.length()) out.put("next", String.valueOf(nextOffset));
         return out;
+    }
+
+    // ------------------------------------------------------------------ canonical JSON / digest
+    /** 键排序、无空白的 UTF-8 规范 JSON，用于能力快照 digest（与宿主/Rust 实现一致）。 */
+    public static String canonical(Object value) throws Exception {
+        StringBuilder out = new StringBuilder(256);
+        writeCanonical(out, value);
+        return out.toString();
+    }
+
+    private static void writeCanonical(StringBuilder out, Object value) throws Exception {
+        if (value == null || value == JSONObject.NULL) { out.append("null"); return; }
+        if (value instanceof String s) { quoteCanonical(out, s); return; }
+        if (value instanceof Boolean b) { out.append(b ? "true" : "false"); return; }
+        if (value instanceof Number n) {
+            double d = n.doubleValue();
+            if (Double.isFinite(d) && Math.floor(d) == d && Math.abs(d) <= 9007199254740991.0) {
+                out.append((long) d);
+            } else {
+                out.append(n.toString());
+            }
+            return;
+        }
+        if (value instanceof JSONArray a) {
+            out.append('[');
+            for (int i = 0; i < a.length(); i++) {
+                if (i > 0) out.append(',');
+                writeCanonical(out, a.opt(i));
+            }
+            out.append(']');
+            return;
+        }
+        if (value instanceof JSONObject o) {
+            TreeSet<String> keys = new TreeSet<>();
+            for (Iterator<?> it = o.keys(); it.hasNext(); ) keys.add(String.valueOf(it.next()));
+            out.append('{');
+            boolean first = true;
+            for (String key : keys) {
+                if (!first) out.append(',');
+                first = false;
+                quoteCanonical(out, key);
+                out.append(':');
+                writeCanonical(out, o.opt(key));
+            }
+            out.append('}');
+            return;
+        }
+        quoteCanonical(out, String.valueOf(value));
+    }
+
+    private static void quoteCanonical(StringBuilder out, String s) {
+        out.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+                    else out.append(c);
+            }
+        }
+        out.append('"');
+    }
+
+    public static String sha256Hex(String text) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+        StringBuilder out = new StringBuilder(64);
+        for (byte b : digest) out.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        return out.toString();
+    }
+
+    /** SHA-256 of a file, streamed; null on error. */
+    public static String sha256File(File file) {
+        if (file == null || !file.isFile()) return null;
+        try (InputStream in = new FileInputStream(file)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] digest = md.digest();
+            StringBuilder out = new StringBuilder(64);
+            for (byte b : digest) out.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+            return out.toString();
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------ UTF-8 JSON writer

@@ -19,7 +19,7 @@ public final class L {
         Log.w(TAG, m);
     }
     public static void e(String m, Throwable t) {
-        Log.e(TAG, m, t);
+        try { Log.e(TAG, m, t); } catch (Throwable ignored) {}
     }
     public static void d(String m) { if (verbose) Log.d(TAG, m); }
 }

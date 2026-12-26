@@ -1,0 +1,13 @@
+{
+  "uri": "internal:wechat/wxid_bot/_tmp/abc-photo.jpg",
+  "owner_login": "wechat:wxid_bot",
+  "mime": "image/jpeg",
+  "filename": "photo.jpg",
+  "size_bytes": 2048,
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "max_bytes": 1073741824,
+  "streaming": true,
+  "range": true,
+  "ttl_ms": 300000,
+  "expires_at_ms": 1766742300456
+}

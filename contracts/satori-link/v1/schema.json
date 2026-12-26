@@ -274,20 +274,7 @@
           "$ref": "#/$defs/capability"
         },
         "resume": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "accepted",
-            "after_sequence"
-          ],
-          "properties": {
-            "accepted": {
-              "type": "boolean"
-            },
-            "after_sequence": {
-              "$ref": "#/$defs/sequence"
-            }
-          }
+          "$ref": "#/$defs/resume"
         }
       }
     },
@@ -588,6 +575,17 @@
         "unsupported"
       ],
       "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "updated_at_ms": {
+          "$ref": "#/$defs/time_ms"
+        },
         "methods": {
           "type": "array",
           "items": {
@@ -624,44 +622,13 @@
           "uniqueItems": true
         },
         "limits": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "upload_bytes",
-            "inline_media_bytes",
-            "message_elements",
-            "messages_per_request"
-          ],
-          "properties": {
-            "upload_bytes": {
-              "$ref": "#/$defs/size_bytes"
-            },
-            "inline_media_bytes": {
-              "$ref": "#/$defs/size_bytes"
-            },
-            "inline_image_bytes": {
-              "$ref": "#/$defs/size_bytes"
-            },
-            "message_elements": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "messages_per_request": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "images_per_message": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "send_timeout_ms": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
+          "$ref": "#/$defs/capability_limits"
         },
         "platform_profile": {
           "$ref": "#/$defs/platform_profile"
+        },
+        "platform_extension": {
+          "type": "object"
         }
       }
     },
@@ -670,26 +637,48 @@
       "additionalProperties": false,
       "required": [
         "uri",
+        "owner_login",
         "mime",
-        "size_bytes"
+        "filename",
+        "size_bytes",
+        "streaming",
+        "range"
       ],
       "properties": {
         "uri": {
           "$ref": "#/$defs/non_empty"
         },
+        "owner_login": {
+          "$ref": "#/$defs/non_empty"
+        },
         "mime": {
           "$ref": "#/$defs/non_empty"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
         },
         "size_bytes": {
           "$ref": "#/$defs/size_bytes"
         },
-        "name": {
-          "type": "string",
-          "maxLength": 512
-        },
         "sha256": {
           "type": "string",
           "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "max_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "streaming": {
+          "type": "boolean"
+        },
+        "range": {
+          "type": "boolean"
+        },
+        "ttl_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31536000000
         },
         "expires_at_ms": {
           "$ref": "#/$defs/time_ms"
@@ -752,6 +741,12 @@
         },
         "diagnostic_ref": {
           "$ref": "#/$defs/non_empty"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
         }
       },
       "allOf": [
@@ -796,7 +791,10 @@
           "if": {
             "properties": {
               "status": {
-                "const": "sent"
+                "enum": [
+                  "sent",
+                  "accepted"
+                ]
               }
             }
           },
@@ -860,6 +858,520 @@
             "type": "string",
             "maxLength": 64
           }
+        },
+        "official_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "official_numeric_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{1,8}$"
+          }
+        }
+      }
+    },
+    "capability_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "upload_bytes",
+        "inline_media_bytes",
+        "message_elements",
+        "messages_per_request"
+      ],
+      "properties": {
+        "upload_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "media_max_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "inline_media_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "inline_image_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "message_elements": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "messages_per_request": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "images_per_message": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "send_timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "media_ttl_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "media_received_ttl_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "media_streaming": {
+          "type": "boolean"
+        },
+        "media_range": {
+          "type": "boolean"
+        },
+        "replay_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "heartbeat_ms": {
+          "type": "integer",
+          "minimum": 1000
+        }
+      }
+    },
+    "capability_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "version",
+        "updated_at_ms"
+      ],
+      "properties": {
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "updated_at_ms": {
+          "$ref": "#/$defs/time_ms"
+        }
+      }
+    },
+    "resume": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted",
+        "after_sequence"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "after_sequence": {
+          "$ref": "#/$defs/sequence"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "send_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "sent",
+        "failed",
+        "rejected",
+        "unknown"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outcome_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_at_ms": {
+          "$ref": "#/$defs/time_ms"
+        },
+        "last_error": {
+          "type": "string"
+        }
+      }
+    },
+    "heartbeat_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "interval_ms",
+        "pings",
+        "pongs",
+        "reaped"
+      ],
+      "properties": {
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "pings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pongs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reaped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_pong_ms": {
+          "$ref": "#/$defs/time_ms"
+        }
+      }
+    },
+    "media_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "uploaded",
+        "served",
+        "evicted",
+        "rejected"
+      ],
+      "properties": {
+        "uploaded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "served": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_served": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "evicted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expired": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ttl_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_bytes": {
+          "$ref": "#/$defs/size_bytes"
+        },
+        "streaming": {
+          "type": "boolean"
+        },
+        "range": {
+          "type": "boolean"
+        }
+      }
+    },
+    "queue_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "depth",
+        "max_depth"
+      ],
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "admitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "circuit_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "closed",
+            "open",
+            "half_open",
+            "disabled"
+          ]
+        },
+        "consecutive_failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "open_until_ms": {
+          "$ref": "#/$defs/time_ms"
+        },
+        "opened": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "open_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "event_stats": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "sequence",
+        "emitted",
+        "clients",
+        "replay"
+      ],
+      "properties": {
+        "sequence": {
+          "$ref": "#/$defs/sequence"
+        },
+        "emitted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clients": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replay": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "heartbeat_ms": {
+          "type": "integer",
+          "minimum": 1000
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "adapter",
+        "platform",
+        "version",
+        "ok",
+        "ready",
+        "online",
+        "listening",
+        "session",
+        "capabilities",
+        "uptime_ms"
+      ],
+      "properties": {
+        "contract": {
+          "const": "satori-link/v1"
+        },
+        "adapter": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "platform": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "version": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "listening": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "auth_mode": {
+          "enum": [
+            "bearer",
+            "disabled"
+          ]
+        },
+        "self_id": {
+          "type": "string"
+        },
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "epoch",
+            "sequence"
+          ]
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capability_summary"
+        },
+        "send": {
+          "$ref": "#/$defs/send_stats"
+        },
+        "uptime_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "platform_extension": {
+          "type": "object"
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "adapter",
+        "platform",
+        "version",
+        "enabled",
+        "ready",
+        "online",
+        "listening",
+        "session",
+        "capabilities",
+        "send",
+        "events",
+        "heartbeat",
+        "media",
+        "queue",
+        "circuit",
+        "platform_extension"
+      ],
+      "properties": {
+        "contract": {
+          "const": "satori-link/v1"
+        },
+        "adapter": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "platform": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "version": {
+          "$ref": "#/$defs/non_empty"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "listening": {
+          "type": "boolean"
+        },
+        "auth_mode": {
+          "enum": [
+            "bearer",
+            "disabled"
+          ]
+        },
+        "self_id": {
+          "type": "string"
+        },
+        "uptime_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "session": {
+          "type": "object",
+          "required": [
+            "id",
+            "epoch",
+            "sequence"
+          ]
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capability_summary"
+        },
+        "send": {
+          "$ref": "#/$defs/send_stats"
+        },
+        "events": {
+          "$ref": "#/$defs/event_stats"
+        },
+        "heartbeat": {
+          "$ref": "#/$defs/heartbeat_stats"
+        },
+        "media": {
+          "$ref": "#/$defs/media_stats"
+        },
+        "queue": {
+          "$ref": "#/$defs/queue_stats"
+        },
+        "circuit": {
+          "$ref": "#/$defs/circuit_stats"
+        },
+        "platform_extension": {
+          "type": "object"
         }
       }
     }

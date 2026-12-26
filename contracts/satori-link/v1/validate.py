@@ -7,7 +7,12 @@ ROOT = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parents[3]  # contracts/satori-link/v1 -> repository root
 HOME = pathlib.Path.home()
 REPOS = [HOME / "dev/araea/acumen", HOME / "dev/araea/satori-wx", HOME / "dev/araea/satori-qq"]
-FIXTURE_FILES = sorted(p for p in (ROOT / "fixtures").glob("*.json") if p.name not in {"scenarios.json", "error-categories.json"})
+DEF_FIXTURE_REFS = {
+    "media-ref.json": "#/$defs/media_ref",
+    "health.json": "#/$defs/health",
+    "status.json": "#/$defs/status",
+}
+FIXTURE_FILES = sorted(p for p in (ROOT / "fixtures").glob("*.json") if p.name not in {"scenarios.json", "error-categories.json", *DEF_FIXTURE_REFS})
 ERROR_FILE = ROOT / "fixtures/error-categories.json"
 SCENARIO_FILE = ROOT / "fixtures/scenarios.json"
 ERROR_CATEGORIES = {"unsupported", "temporarily_unavailable", "rate_limited", "outcome_unknown", "permission_denied", "invalid_target", "platform_error"}
@@ -17,6 +22,14 @@ SPECIAL_PAYLOAD_REFS = {
     "response-partial.json": "#/$defs/send_receipt",
     "response-unknown.json": "#/$defs/send_receipt",
 }
+
+
+def capability_digest(capability: dict) -> str:
+    import copy, hashlib, json as _json
+    body = copy.deepcopy(capability)
+    body.pop("digest", None)
+    raw = _json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def load(path: pathlib.Path):
@@ -117,7 +130,7 @@ def validate_root(root: pathlib.Path) -> list[str]:
         except Exception as exc:
             errors.append(f"{path.name}: invalid json: {exc}")
             continue
-        if path.name in {"scenarios.json", "error-categories.json"}:
+        if path.name in {"scenarios.json", "error-categories.json", *DEF_FIXTURE_REFS}:
             continue
         for message in validate_schema(value, schema):
             errors.append(f"{path.name}: {message}")
@@ -144,13 +157,43 @@ def validate_root(root: pathlib.Path) -> list[str]:
     except Exception as exc:
         errors.append(f"error-categories.json: {exc}")
     try:
+        for name, ref in DEF_FIXTURE_REFS.items():
+            value = load(root / "fixtures" / name)
+            for message in validate_ref(value, schema, ref):
+                errors.append(f"{name}: {message}")
+        # media ref fields are part of the unified media model.
+        media = load(root / "fixtures/media-ref.json")
+        for key in ("owner_login", "mime", "filename", "sha256", "max_bytes", "streaming", "range", "ttl_ms", "expires_at_ms"):
+            if key not in media:
+                errors.append(f"media-ref.json: missing {key}")
+        # capability snapshots must have a digest over canonical JSON and media limits.
+        for name in ("capability.json", "ready-qq.json", "ready-wechat.json"):
+            value = load(root / "fixtures" / name)
+            cap = value["payload"] if name == "capability.json" else value["payload"]["capabilities"]
+            if not isinstance(cap.get("digest"), str) or cap.get("digest") != capability_digest(cap):
+                errors.append(f"{name}: capability digest is not canonical")
+            limits = cap.get("limits", {})
+            for key in ("upload_bytes", "media_max_bytes", "media_ttl_ms", "media_streaming", "media_range", "heartbeat_ms"):
+                if key not in limits:
+                    errors.append(f"{name}: limits missing {key}")
+        # status/health share the contract/session/capability fields and keep platform details nested.
+        for name in ("health.json", "status.json"):
+            value = load(root / "fixtures" / name)
+            for key in ("contract", "adapter", "platform", "version", "session", "capabilities"):
+                if key not in value:
+                    errors.append(f"{name}: missing {key}")
+            if not isinstance(value.get("platform_extension"), dict):
+                errors.append(f"{name}: platform_extension must be an object")
+    except Exception as exc:
+        errors.append(f"definition fixtures: {exc}")
+    try:
         scenarios = load(root / "fixtures/scenarios.json")
         if scenarios.get("contract") != "satori-link/v1" or scenarios.get("version") != 1:
             errors.append("scenarios.json: contract/version mismatch")
         if set(scenarios.get("adapters", [])) != {"satori-wx", "satori-qq"}:
             errors.append("scenarios.json: both adapters must be listed")
         ids = [item.get("id") for item in scenarios.get("scenarios", [])]
-        required = {"ready", "reconnect", "event_replay", "send_text_image_file", "partial_success", "slow_send_control_plane", "upload_too_large", "unsupported_method", "uncertain_receipt"}
+        required = {"ready", "reconnect", "event_replay", "send_text_image_file", "partial_success", "slow_send_control_plane", "upload_too_large", "unsupported_method", "uncertain_receipt", "capability_snapshot_cache", "auth_unified", "heartbeat", "media_ref_contract", "send_receipt_retry_classes", "health_status_consistent"}
         if set(ids) != required:
             errors.append(f"scenarios.json: expected scenario ids {sorted(required)}")
     except Exception as exc:

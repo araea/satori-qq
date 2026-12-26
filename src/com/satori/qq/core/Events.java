@@ -2,10 +2,17 @@ package com.satori.qq.core;
 
 import com.satori.qq.Cfg;
 import com.satori.qq.L;
+import com.satori.qq.Paths;
 import com.satori.qq.net.WsConn;
 import com.satori.qq.qq.QQClient;
 import com.satori.qq.satori.Codec;
-import com.satori.qq.satori.Protocol;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -17,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -58,10 +66,9 @@ final class Events {
      */
     private final Map<WsConn, JSONObject> awaiting = new ConcurrentHashMap<>();
     private final AtomicLong sn = new AtomicLong(System.currentTimeMillis());
-    private final String session = UUID.randomUUID().toString();
-    // Contract epoch uses seconds so it stays within JSON's exact integer range and changes on a
-    // restarted adapter session. Event `sn` remains the legacy replay cursor.
-    private final long sessionEpoch = Math.max(1L, System.currentTimeMillis() / 1000L);
+    private final String session = UUID.randomUUID().toString().replace("-", "");
+    // Contract epoch is persisted and monotonically increases across adapter restarts.
+    private final long sessionEpoch = loadSessionEpoch();
     private final ArrayDeque<Replay> recent = new ArrayDeque<>();
     /** 成员变动去重是「读-判-写」，并发投递同一个人时要串行一下；转换本身已经不在全局锁里。 */
     private final Object memberLock = new Object();
@@ -105,6 +112,45 @@ final class Events {
     private final AtomicLong pings = new AtomicLong();
     private final AtomicLong pongs = new AtomicLong();
     private final AtomicLong reaped = new AtomicLong();
+    private volatile long lastPongMs;
+
+    private static final AtomicLong PROCESS_EPOCH = new AtomicLong();
+
+    private static long loadSessionEpoch() {
+        long wall = Math.max(1L, System.currentTimeMillis() / 1000L);
+        long previous = 0;
+        File file = null;
+        try {
+            file = Paths.of("session-epoch");
+            if (file.isFile()) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+                    String line = br.readLine();
+                    if (line != null) previous = Long.parseLong(line.trim());
+                } catch (Throwable ignore) {}
+            }
+        } catch (Throwable ignore) {
+            file = null;
+        }
+        long next = Math.max(wall, previous + 1);
+        if (file != null) {
+            try {
+                File dir = file.getParentFile();
+                if (dir != null && (dir.isDirectory() || dir.mkdirs())) {
+                    File tmp = new File(dir, ".session-epoch-" + Math.abs(ThreadLocalRandom.current().nextInt()));
+                    try (BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8))) {
+                        bw.write(Long.toString(next));
+                        bw.newLine();
+                    }
+                    if (!tmp.renameTo(file)) tmp.delete();
+                }
+            } catch (Throwable ignore) {}
+        }
+        return PROCESS_EPOCH.updateAndGet(v -> Math.max(v + 1, next));
+    }
+
+    String sessionId() { return session; }
+    long sessionEpoch() { return sessionEpoch; }
+    long currentSequence() { return sn.get(); }
 
     Events(Cfg cfg, Identity identity, Directory directory, MsgStore store, MessageFreshness freshness,
            Webhooks webhooks) {
@@ -130,7 +176,7 @@ final class Events {
             } catch (InterruptedException e) {
                 return;
             }
-            if (!identified.contains(conn) && !awaiting.containsKey(conn)) conn.close();
+            if (!identified.contains(conn) && !awaiting.containsKey(conn)) conn.closeWith(4004);
         });
     }
 
@@ -149,6 +195,9 @@ final class Events {
                 identify(conn, body);
             } else if ((identified.contains(conn) || awaiting.containsKey(conn)) && op == OP_PING) {
                 conn.send(frame(OP_PONG, new JSONObject()).toString());
+            } else if ((identified.contains(conn) || awaiting.containsKey(conn)) && op == OP_PONG) {
+                pongs.incrementAndGet();
+                lastPongMs = System.currentTimeMillis();
             }
         } catch (Throwable t) {
             L.e("ws opcode " + op, t);
@@ -170,8 +219,19 @@ final class Events {
      * client reconnects. Hold READY until an account exists — it goes out on the next status tick
      * (see {@link #flushAwaiting}).
      */
+    private static boolean tokenEquals(String expected, String given) {
+        if (expected == null) expected = "";
+        if (given == null) given = "";
+        byte[] a = expected.getBytes(StandardCharsets.UTF_8);
+        byte[] b = given.getBytes(StandardCharsets.UTF_8);
+        if (a.length != b.length) return false;
+        int diff = 0;
+        for (int i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+        return diff == 0;
+    }
+
     private void identify(WsConn conn, JSONObject body) throws Exception {
-        if (cfg.token != null && !cfg.token.isEmpty() && !cfg.token.equals(body.optString("token", ""))) {
+        if (cfg.token != null && !cfg.token.isEmpty() && !tokenEquals(cfg.token, body.optString("token", ""))) {
             conn.closeWith(4004);
             return;
         }
@@ -182,22 +242,67 @@ final class Events {
         ready(conn, body);
     }
 
+    private boolean replayAccepted(JSONObject identifyBody, long[] cursorOut) {
+        Object raw = identifyBody.has("resume_after") ? identifyBody.opt("resume_after")
+                : identifyBody.has("after_sequence") ? identifyBody.opt("after_sequence")
+                : identifyBody.has("sn") ? identifyBody.opt("sn") : null;
+        if (raw == null) return false;
+        long cursor;
+        try {
+            if (raw instanceof Number n) cursor = n.longValue();
+            else cursor = Long.parseLong(String.valueOf(raw).trim());
+        } catch (Throwable t) {
+            return false;
+        }
+        if (cursor < 0 || cursor > 9007199254740991L) return false;
+        long current = sn.get();
+        if (cursor > current) return false;
+        String sid = identifyBody.optString("session_id", "");
+        if (!sid.isEmpty() && !sid.equals(session)) return false;
+        synchronized (recent) {
+            if (!recent.isEmpty() && cursor < recent.peekFirst().sn() - 1) return false;
+        }
+        cursorOut[0] = cursor;
+        return true;
+    }
+
     private void ready(WsConn conn, JSONObject identifyBody) throws Exception {
         synchronized (lock) {
             if (identified.contains(conn)) return;
             long now = System.currentTimeMillis();
             JSONObject login = identity.loginFull();
             login.put("session_epoch", sessionEpoch);
-            conn.send(frame(OP_READY, new JSONObject()
-                    .put("contract", "satori-link/v1")
-                    .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
-                    .put("sequence", 0)
-                    .put("timestamp_ms", now)
+            JSONObject cap = Capabilities.build();
+            long[] cursor = new long[]{0};
+            boolean hasCursor = (identifyBody.has("resume_after") && !identifyBody.isNull("resume_after"))
+                    || (identifyBody.has("after_sequence") && !identifyBody.isNull("after_sequence"))
+                    || (identifyBody.has("sn") && !identifyBody.isNull("sn"));
+            boolean accepted = hasCursor && replayAccepted(identifyBody, cursor);
+            JSONObject resume = new JSONObject()
+                    .put("accepted", accepted)
+                    .put("after_sequence", accepted ? cursor[0] : 0);
+            if (!accepted) resume.put("reason", !hasCursor ? "fresh" : "session_or_gap");
+            JSONObject payload = new JSONObject()
+                    .put("ready", true)
                     .put("logins", new JSONArray().put(login))
-                    .put("capabilities", Capabilities.build())
+                    .put("capabilities", cap)
+                    .put("resume", resume);
+            JSONObject body = new JSONObject()
+                    .put("contract", "satori-link/v1")
+                    .put("kind", "ready")
+                    .put("layer", "standard")
+                    .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
+                    .put("sequence", sn.get())
+                    .put("timestamp_ms", now)
+                    .put("payload", payload)
+                    .put("logins", new JSONArray().put(login))
+                    .put("capabilities", cap)
                     .put("proxy_urls", new JSONArray())
-                    .put("satori_qq", new JSONObject().put("session_id", session).put("session_epoch", sessionEpoch).put("sn", sn.get()))).toString());
-            if (Protocol.shouldReplay(identifyBody)) replay(conn, identifyBody.optLong("sn", 0));
+                    .put("platform_extension", new JSONObject()
+                            .put("session_id", session)
+                            .put("sn", sn.get()));
+            conn.send(frame(OP_READY, body).toString());
+            if (accepted) replay(conn, cursor[0]);
             else for (JSONObject event : pending.get()) sendPending(conn, event);
             identified.add(conn);
         }
@@ -303,9 +408,12 @@ final class Events {
         int recentSize;
         synchronized (recent) { recentSize = recent.size(); }
         return new JSONObject()
+                .put("sequence", sn.get())
                 .put("emitted", emitted.get())
                 .put("clients", identified.size())
                 .put("replay", recentSize)
+                .put("dropped", 0)
+                .put("heartbeat_ms", cfg == null ? 15_000L : Math.max(1000L, cfg.heartbeatMs))
                 .put("convert_avg_us", convertNanos.get() / n / 1000)
                 .put("convert_max_us", maxConvertNanos.get() / 1000)
                 .put("delivery_avg_us", deliveryNanos.get() / n / 1000)
@@ -384,15 +492,32 @@ final class Events {
         for (Map.Entry<String, Long> entry : ready.entrySet()) releaseJoin(entry.getKey(), entry.getValue());
     }
 
+    private static String eventId(JSONObject body, long sequence) {
+        JSONObject login = body.optJSONObject("login");
+        String platform = login == null ? Identity.PLATFORM : login.optString("platform", Identity.PLATFORM);
+        JSONObject user = login == null ? null : login.optJSONObject("user");
+        String self = user == null ? "" : user.optString("id", "");
+        String id = platform + ":" + self + ":" + sequence + ":" + body.optString("type", "event");
+        return id;
+    }
+
+    private static void stampEvent(JSONObject body, long sequence, long timestamp, String session, long epoch)
+            throws Exception {
+        body.put("sn", sequence)
+                .put("contract", "satori-link/v1")
+                .put("kind", "event")
+                .put("layer", "standard")
+                .put("event_id", eventId(body, sequence))
+                .put("session", new JSONObject().put("id", session).put("epoch", epoch))
+                .put("sequence", sequence)
+                .put("timestamp_ms", timestamp);
+    }
+
     void emitSatori(JSONObject body) throws Exception {
         synchronized (lock) {
             long n = sn.incrementAndGet();
             long timestamp = body.optLong("timestamp", System.currentTimeMillis());
-            body.put("sn", n)
-                    .put("contract", "satori-link/v1")
-                    .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
-                    .put("sequence", n)
-                    .put("timestamp_ms", timestamp);
+            stampEvent(body, n, timestamp, session, sessionEpoch);
             freshness.observe(body);
             byte[] bodyJson = Json.bytes(body);
             byte[] frame = eventFrame(bodyJson);
@@ -417,11 +542,7 @@ final class Events {
                 if (body == null) return;
                 long n = sn.incrementAndGet();
                 long timestamp = body.optLong("timestamp", System.currentTimeMillis());
-                body.put("sn", n)
-                        .put("contract", "satori-link/v1")
-                        .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
-                        .put("sequence", n)
-                        .put("timestamp_ms", timestamp);
+                stampEvent(body, n, timestamp, session, sessionEpoch);
                 conn.sendJsonBytes(eventFrame(Json.bytes(body)));
             } catch (Throwable t) {
                 L.e("pending request delivery", t);
@@ -535,14 +656,10 @@ final class Events {
                 long now = System.currentTimeMillis();
                 long n = sn.incrementAndGet();
                 JSONObject body = new JSONObject()
-                        .put("sn", n)
-                        .put("contract", "satori-link/v1")
-                        .put("session", new JSONObject().put("id", session).put("epoch", sessionEpoch))
-                        .put("sequence", n)
                         .put("timestamp", now)
-                        .put("timestamp_ms", now)
                         .put("type", "login-updated")
                         .put("login", identity.loginFull().put("session_epoch", sessionEpoch));
+                stampEvent(body, n, now, session, sessionEpoch);
                 byte[] bodyJson = Json.bytes(body);
                 byte[] json = eventFrame(bodyJson);
                 for (WsConn c : identified) c.sendJsonBytes(json);
@@ -601,24 +718,25 @@ final class Events {
                 reaped.incrementAndGet();
                 L.i("heartbeat: dropping client idle " + (idle / 1000) + "s");
                 identified.remove(c);
-                // A close frame, not a bare socket drop: a client that was only frozen reads it when
-                // it thaws and reconnects with its cursor, instead of seeing the connection reset.
-                c.closeWith(1001);
+                c.closeWith(4008);
                 continue;
             }
-            // A pong is what we expect; OP_PONG / any data frame counts as liveness too.
             if (c.lastPingMs() > 0 && c.lastInboundMs() >= c.lastPingMs()) pongs.incrementAndGet();
-            c.sendPing();
+            c.markPing();
+            try {
+                c.send(frame(OP_PING, new JSONObject().put("interval_ms", interval)).toString());
+            } catch (Exception ignore) {}
             pings.incrementAndGet();
         }
     }
 
     JSONObject heartbeatStats() throws Exception {
         return new JSONObject()
-                .put("enabled", cfg.heartbeat)
-                .put("interval_ms", Math.max(1000L, cfg.heartbeatMs))
+                .put("enabled", cfg == null || cfg.heartbeat)
+                .put("interval_ms", cfg == null ? 15_000L : Math.max(1000L, cfg.heartbeatMs))
                 .put("pings", pings.get())
                 .put("pongs", pongs.get())
-                .put("reaped", reaped.get());
+                .put("reaped", reaped.get())
+                .put("last_pong_ms", lastPongMs);
     }
 }

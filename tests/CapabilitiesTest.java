@@ -15,10 +15,22 @@ import org.json.JSONObject;
  */
 public final class CapabilitiesTest {
     public static void main(String[] args) throws Exception {
+        shotShape();
         coversEveryKernelAction();
         entriesAreWellFormed();
         removedActionsAreNotDeclared();
         System.out.println("CapabilitiesTest OK");
+    }
+
+    private static void shotShape() throws Exception {
+        JSONObject cap = Capabilities.build();
+        check(cap.has("digest") && cap.getString("digest").length() == 64, "capability digest present");
+        check(cap.getLong("version") >= 1 && cap.getLong("updated_at_ms") > 0, "capability snapshot versioned");
+        JSONObject limits = cap.getJSONObject("limits");
+        check(limits.getBoolean("media_streaming") && limits.getBoolean("media_range"), "media limits present");
+        check(limits.getLong("media_ttl_ms") > 0 && limits.getLong("media_max_bytes") > 0, "media limits positive");
+        JSONObject profile = cap.getJSONObject("platform_profile");
+        check(profile.getJSONArray("official_prefixes").length() > 0, "adapter-declared official prefixes");
     }
 
     private static void coversEveryKernelAction() throws Exception {
@@ -74,7 +86,7 @@ public final class CapabilitiesTest {
     }
 
     private static JSONArray catalog() throws Exception {
-        return Capabilities.build().getJSONArray("catalog");
+        return Capabilities.build().getJSONObject("platform_extension").getJSONArray("catalog");
     }
 
     private static void check(boolean value, String label) {

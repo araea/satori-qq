@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -82,17 +83,43 @@ public final class HubHttpTest {
         HttpServer.HttpResult capsSecond = http("POST", "/v1/internal/capabilities", "s3cret");
         check(capsFirst == capsSecond, "read response cache serves the same serialized result");
         JSONObject caps = new JSONObject(body(capsFirst));
-        check("satori-qq".equals(caps.optString("adapter")) && "red".equals(caps.optString("platform")), "capabilities names the adapter");
-        check("satori-link/v1".equals(caps.optString("contract")), "capabilities carries contract version");
-        check(caps.getJSONArray("standard_methods").length() > 20, "capabilities lists the standard methods");
-        check(caps.getJSONArray("methods").length() == caps.getJSONArray("standard_methods").length(), "capabilities contract methods alias");
-        check(caps.getJSONArray("events").length() == caps.getJSONArray("event_types").length(), "capabilities contract events alias");
-        check(caps.getJSONArray("elements").length() == caps.getJSONArray("message_elements").length(), "capabilities contract elements alias");
+        JSONObject ext = caps.getJSONObject("platform_extension");
+        JSONObject profile = caps.getJSONObject("platform_profile");
+        check("satori-qq".equals(profile.optString("adapter")) && "red".equals(profile.optString("platform")), "capabilities names the adapter");
+        check("satori-link/v1".equals(ext.optString("contract")) && SatoriHub.APP_VERSION.equals(ext.optString("app_version")), "capabilities carries contract and version");
+        check(caps.has("digest") && caps.getString("digest").length() == 64, "capabilities carries snapshot digest");
+        check(ext.getJSONArray("standard_methods").length() > 20, "capabilities lists the standard methods");
+        check(caps.getJSONArray("methods").length() == ext.getJSONArray("standard_methods").length(), "capabilities methods match");
+        check(caps.getJSONArray("events").length() == ext.getJSONArray("event_types").length(), "capabilities events match");
+        check(caps.getJSONArray("elements").length() == ext.getJSONArray("message_elements").length(), "capabilities elements match");
         JSONObject limits = caps.getJSONObject("limits");
         check(limits.getLong("upload_bytes") == HttpServer.MAX_UPLOAD_BYTES, "capabilities states the upload limit");
         check(limits.getLong("inline_media_bytes") > 0 && limits.getInt("message_elements") == 8, "capabilities states contract limits");
         check(limits.getInt("messages_per_request") == 16 && limits.getLong("send_timeout_ms") == 30_000L, "capabilities states send limits");
-        check(caps.getJSONArray("event_types").length() > 5 && caps.getJSONArray("message_elements").length() > 5, "capabilities lists events and elements");
+        check(limits.getBoolean("media_streaming") && limits.getLong("media_ttl_ms") == 300_000L, "capabilities states media limits");
+        check(ext.getJSONArray("event_types").length() > 5 && ext.getJSONArray("message_elements").length() > 5, "capabilities lists events and elements");
+        JSONObject capCopy = new JSONObject(caps.toString());
+        capCopy.remove("digest");
+        check(caps.getString("digest").equals(Json.sha256Hex(Json.canonical(capCopy))), "capabilities digest is canonical");
+        // Contract-mode send failure is mapped to the unified SendReceipt envelope (kernel offline here).
+        Map<String, String> ch = new LinkedHashMap<>();
+        ch.put("authorization", "Bearer s3cret");
+        ch.put("content-type", "application/json");
+        ch.put("x-satori-contract", "1");
+        ch.put("idempotency-key", "qq-contract-offline");
+        String sendBody = new JSONObject().put("channel_id", "private:10001").put("content", "hello")
+                .put("idempotency_key", "qq-contract-offline").toString();
+        HttpServer.HttpResult offlineReceipt = hub.onHttp(new HttpServer.HttpReq("POST", "/v1/message.create", "",
+                ch, sendBody.getBytes("UTF-8")));
+        check(offlineReceipt.status == 200, "contract message.create returns 200 envelope");
+        JSONObject env = new JSONObject(body(offlineReceipt));
+        JSONObject receipt = env.getJSONObject("payload");
+        check("response".equals(env.optString("kind")) && "satori-link/v1".equals(env.optString("contract")),
+                "contract envelope kind");
+        check("failed".equals(receipt.optString("status")) && receipt.getInt("sent_count") == 0
+                && receipt.optString("retry_class").equals("safe_after_delay"), "offline send receipt retry class");
+        check("temporarily_unavailable".equals(receipt.getJSONObject("error").optString("category"))
+                && receipt.getJSONObject("error").getInt("retry_after_ms") >= 500, "offline send error semantics");
 
         // resource.md 代理路由：不需要任何头。非法 URL 400；内部链接格式不对 400；登录不存在 404；
         // 不在 proxy_urls 里的合法外链 403。
@@ -161,6 +188,23 @@ public final class HubHttpTest {
         check(content.contains("src=\"internal:red/10001/_tmp/abc123.image\""), "received media is an internal: link: " + content);
         check(!content.contains("127.0.0.1") && !content.contains("/v1/assets/"), "no address baked into the link");
 
+        // healthz and internal/status share contract fields; platform details stay in extension.
+        HttpServer.HttpResult health = http("GET", "/healthz", null);
+        check(health.status == 503, "healthz is 503 while kernel offline: " + health.status);
+        JSONObject hz = new JSONObject(body(health));
+        for (String key : new String[]{"contract", "adapter", "platform", "version", "ok", "ready", "online",
+                "listening", "session", "capabilities", "send", "platform_extension"}) {
+            check(hz.has(key), "healthz has " + key);
+        }
+        check("satori-qq".equals(hz.optString("adapter")) && "red".equals(hz.optString("platform")), "healthz adapter/platform");
+        check(hz.getJSONObject("capabilities").getString("digest").equals(caps.getString("digest")), "healthz capability digest");
+        HttpServer.HttpResult st = http("POST", "/v1/internal/status", "s3cret");
+        check(st.status == 200, "internal/status works");
+        JSONObject status = new JSONObject(body(st));
+        for (String key : new String[]{"events", "heartbeat", "media", "queue", "circuit", "platform_extension"}) {
+            check(status.has(key), "status has " + key);
+        }
+
         uploadsStreamAndServeWithRanges();
         System.out.println("HubHttpTest OK");
     }
@@ -182,13 +226,35 @@ public final class HubHttpTest {
         HttpServer.HttpResult up = hub.onHttp(new HttpServer.HttpReq("POST", "/v1/upload.create", "", headers, new byte[0],
                 new ByteArrayInputStream(raw.toByteArray()), raw.size()));
         check(up.status == 200, "streamed upload is 200: " + up.status + " " + new String(up.body, "UTF-8"));
-        String link = new JSONObject(new String(up.body, "UTF-8")).getString("pic");
+        JSONObject upBody = new JSONObject(new String(up.body, "UTF-8"));
+        String link = upBody.getString("pic");
         check(link.startsWith("internal:red/10001/_tmp/"), "upload answers an internal: link: " + link);
+        JSONObject media = upBody.getJSONObject("pic__media");
+        check(link.equals(media.getString("uri")) && "red:10001".equals(media.getString("owner_login"))
+                && media.getBoolean("streaming") && media.getBoolean("range"), "upload answers unified MediaRef");
+        check(media.getString("filename").equals("report.txt") || media.getString("filename").equals("upload.bin")
+                || media.getString("filename").length() > 0, "media filename present");
+        check(media.getLong("size_bytes") == data.length && media.getLong("ttl_ms") > 0
+                && media.getLong("ttl_ms") <= 300_000L
+                && media.getLong("expires_at_ms") > System.currentTimeMillis(), "media size/ttl");
+        String mediaInfoBody = new JSONObject().put("uri", link).toString();
+        Map<String, String> miHeaders = new LinkedHashMap<>();
+        miHeaders.put("authorization", "Bearer s3cret");
+        miHeaders.put("content-type", "application/json");
+        HttpServer.HttpResult mi = hub.onHttp(new HttpServer.HttpReq("POST", "/v1/internal/media.info", "",
+                miHeaders, mediaInfoBody.getBytes("UTF-8")));
+        check(mi.status == 200, "media.info is 200: " + mi.status + " " + new String(mi.body, "UTF-8"));
+        JSONObject info = new JSONObject(new String(mi.body, "UTF-8"));
+        check(link.equals(info.getString("uri")) && "red:10001".equals(info.getString("owner_login"))
+                && info.getString("sha256").equals(sha256(data)), "media.info matches upload metadata");
 
         HttpServer.HttpResult whole = http("GET", "/v1/proxy/" + link, null);
         check(whole.status == 200 && whole.file != null && whole.fileLength == data.length, "proxy serves the stored file: " + whole.status);
         check("image/jpeg".equals(whole.contentType), "type sniffed from the bytes: " + whole.contentType);
         check("bytes".equals(whole.extraHeaders.get("Accept-Ranges")), "ranges are advertised");
+        check(("red:10001").equals(whole.extraHeaders.get("X-Media-Owner")), "media owner header");
+        check(sha256(data).equals(whole.extraHeaders.get("X-Media-Sha256")), "media sha256 header");
+        check(whole.extraHeaders.containsKey("X-Media-Expires-At-Ms"), "media expiry header");
 
         HttpServer.HttpResult part = http("GET", "/v1/proxy/" + link, null, "range", "bytes=100-199");
         check(part.status == 206 && part.fileOffset == 100 && part.fileLength == 100, "range is 206");
@@ -212,4 +278,11 @@ public final class HubHttpTest {
     }
 
     static void check(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
+
+    static String sha256(byte[] data) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder out = new StringBuilder();
+        for (byte b : digest) out.append(String.format("%02x", b));
+        return out.toString();
+    }
 }

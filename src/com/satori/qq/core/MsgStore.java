@@ -51,6 +51,10 @@ public final class MsgStore {
         public long msgId;
         public long elementId;
         public long fileModelId;
+        public String mime = "";
+        public String sha256 = "";
+        public String ownerLogin = "";
+        public long expiresAtMs;
     }
 
     private final AtomicInteger seq = new AtomicInteger(1);
@@ -272,6 +276,11 @@ public final class MsgStore {
         return resourceIndex.put(type, preferredId, path, url, name, size);
     }
 
+    public String putResource(String type, String preferredId, String path, String url, String name, long size,
+                              String mime, String sha256, String ownerLogin, long expiresAtMs) {
+        return resourceIndex.put(type, preferredId, path, url, name, size, mime, sha256, ownerLogin, expiresAtMs);
+    }
+
     public Resource getResource(String id) {
         return resourceIndex.get(id);
     }
@@ -289,6 +298,10 @@ public final class MsgStore {
     /** Local temp paths still backing live resource handles (never delete under them). */
     public Set<String> protectedResourcePaths() {
         return resourceIndex.protectedPaths();
+    }
+
+    public List<Resource> expireResources(long now) {
+        return resourceIndex.expire(now);
     }
 }
 

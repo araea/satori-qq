@@ -65,6 +65,27 @@ def run_adapter(adapter: str):
         results.append(check(f"{adapter}.error_schema.{category}", not problems, "; ".join(problems)))
     unknown = load("response-unknown.json")["payload"]
     results.append(check(f"{adapter}.uncertain_receipt", unknown["status"] == "unknown" and unknown["error"]["category"] == "outcome_unknown" and unknown["retry_class"] == "unknown_outcome"))
+    # Capability snapshot: canonical digest and unified media limits cached by the host.
+    cap = ready["payload"]["capabilities"]
+    results.append(check(f"{adapter}.capability.digest", cap.get("digest") == contract_validate.capability_digest(cap), "canonical capability digest"))
+    limits = cap["limits"]
+    results.append(check(f"{adapter}.capability.media_limits", limits.get("media_streaming") is True and limits.get("media_range") is True and limits.get("media_ttl_ms", 0) > 0 and limits.get("media_max_bytes", 0) > 0, "media limits present"))
+    results.append(check(f"{adapter}.capability.snapshot", cap.get("version", 0) >= 1 and cap.get("updated_at_ms", 0) > 0, "capability snapshot versioned"))
+    # Unified auth model: missing/wrong credentials are distinct permission errors; WS uses close 4004.
+    errors_by_cat = {item["category"]: item for item in load("error-categories.json")}
+    results.append(check(f"{adapter}.auth.contract", errors_by_cat["permission_denied"]["retry_class"] == "never", "auth failures never retry"))
+    # Unified MediaRef fields.
+    media_ref = load("media-ref.json")
+    results.append(check(f"{adapter}.media_ref.fields", all(k in media_ref for k in ("owner_login", "mime", "filename", "sha256", "size_bytes", "max_bytes", "streaming", "range", "ttl_ms", "expires_at_ms")), "unified MediaRef"))
+    # Unified SendReceipt / RetryClass semantics across WX polling and QQ kernel callbacks.
+    for status, retry in (("partial", "never"), ("unknown", "unknown_outcome")):
+        payload = load(f"response-{'partial' if status == 'partial' else 'unknown'}.json")["payload"]
+        results.append(check(f"{adapter}.receipt.{status}", payload["status"] == status and payload["retry_class"] == retry, "receipt retry class"))
+    # Health and status share common fields.
+    health = load("health.json")
+    status = load("status.json")
+    results.append(check(f"{adapter}.health_status.common", all(k in health and k in status for k in ("contract", "adapter", "platform", "version", "session", "capabilities", "send")), "common health/status fields"))
+    results.append(check(f"{adapter}.health_status.extension", isinstance(health.get("platform_extension"), dict) and isinstance(status.get("platform_extension"), dict), "platform details isolated"))
     return results
 
 

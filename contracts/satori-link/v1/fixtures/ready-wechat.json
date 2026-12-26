@@ -32,11 +32,99 @@
           "private_prefix": "",
           "group_prefix": "",
           "avatar_template": null,
-          "self_chat": "filehelper"
+          "self_chat": "filehelper",
+          "official_prefixes": [
+            "openim",
+            "wechat",
+            "gh_"
+          ],
+          "official_numeric_prefixes": []
+        },
+        "capabilities": {
+          "version": 1,
+          "updated_at_ms": 1766742000000,
+          "methods": [
+            "login.get",
+            "message.get",
+            "message.list",
+            "message.create",
+            "upload.create"
+          ],
+          "events": [
+            "message-created",
+            "message-deleted",
+            "login-updated"
+          ],
+          "elements": [
+            "text",
+            "at",
+            "img",
+            "audio",
+            "video",
+            "file",
+            "quote"
+          ],
+          "actions": [
+            "pat",
+            "at_all_quota",
+            "conversation.list",
+            "message.search",
+            "message.context",
+            "contact.search",
+            "guild.announcement",
+            "request.list",
+            "media.info"
+          ],
+          "unsupported": [
+            "guild.member.kick",
+            "friend.approve"
+          ],
+          "limits": {
+            "upload_bytes": 1073741824,
+            "media_max_bytes": 1073741824,
+            "inline_media_bytes": 12582912,
+            "inline_image_bytes": 8388608,
+            "message_elements": 8,
+            "messages_per_request": 16,
+            "images_per_message": 4,
+            "send_timeout_ms": 12000,
+            "media_ttl_ms": 300000,
+            "media_received_ttl_ms": 604800000,
+            "media_streaming": true,
+            "media_range": true,
+            "replay_events": 4096,
+            "heartbeat_ms": 20000
+          },
+          "platform_profile": {
+            "platform": "wechat",
+            "adapter": "satori-wx",
+            "aliases": [
+              "wx",
+              "wechat"
+            ],
+            "private_prefix": "",
+            "group_prefix": "",
+            "avatar_template": null,
+            "self_chat": "filehelper",
+            "official_prefixes": [
+              "openim",
+              "wechat",
+              "gh_"
+            ],
+            "official_numeric_prefixes": []
+          },
+          "platform_extension": {
+            "platform": "wechat",
+            "contract_receipt": true,
+            "media_info": true
+          },
+          "digest": "348ae9352203fb490778cfb4a16e9b482c8d783bc9edeced2ee283423cf6db8f"
         }
       }
     ],
     "capabilities": {
+      "version": 1,
+      "updated_at_ms": 1766742000000,
       "methods": [
         "login.get",
         "message.get",
@@ -58,19 +146,36 @@
         "file",
         "quote"
       ],
-      "actions": [],
+      "actions": [
+        "pat",
+        "at_all_quota",
+        "conversation.list",
+        "message.search",
+        "message.context",
+        "contact.search",
+        "guild.announcement",
+        "request.list",
+        "media.info"
+      ],
       "unsupported": [
         "guild.member.kick",
         "friend.approve"
       ],
       "limits": {
         "upload_bytes": 1073741824,
+        "media_max_bytes": 1073741824,
         "inline_media_bytes": 12582912,
         "inline_image_bytes": 8388608,
         "message_elements": 8,
         "messages_per_request": 16,
         "images_per_message": 4,
-        "send_timeout_ms": 12000
+        "send_timeout_ms": 12000,
+        "media_ttl_ms": 300000,
+        "media_received_ttl_ms": 604800000,
+        "media_streaming": true,
+        "media_range": true,
+        "replay_events": 4096,
+        "heartbeat_ms": 20000
       },
       "platform_profile": {
         "platform": "wechat",
@@ -82,8 +187,25 @@
         "private_prefix": "",
         "group_prefix": "",
         "avatar_template": null,
-        "self_chat": "filehelper"
-      }
+        "self_chat": "filehelper",
+        "official_prefixes": [
+          "openim",
+          "wechat",
+          "gh_"
+        ],
+        "official_numeric_prefixes": []
+      },
+      "platform_extension": {
+        "platform": "wechat",
+        "contract_receipt": true,
+        "media_info": true
+      },
+      "digest": "348ae9352203fb490778cfb4a16e9b482c8d783bc9edeced2ee283423cf6db8f"
+    },
+    "resume": {
+      "accepted": false,
+      "after_sequence": 0,
+      "reason": "fresh"
     }
   }
 }

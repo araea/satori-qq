@@ -33,13 +33,15 @@ final class Dispatcher {
     private final Forwards forwards;
     private final Monitor monitor;
     private final MessageOps messageOps;
+    private final Resources resources;
     /** 幂等信封的账本（见 {@link CallLedger}）。 */
     private final CallLedger ledger = new CallLedger();
 
     Dispatcher(QQClient qq, Identity identity, OutboundGate gate, Directory directory, Messages messages,
                History history, Reactions reactions, GroupOps groupOps, Requests requests, Forwards forwards,
-               Monitor monitor, MessageOps messageOps) {
+               Monitor monitor, MessageOps messageOps, Resources resources) {
         this.messageOps = messageOps;
+        this.resources = resources;
         this.qq = qq;
         this.identity = identity;
         this.gate = gate;
@@ -74,7 +76,7 @@ final class Dispatcher {
         if (!Identity.serves(method)) throw ApiError.unsupported(method);
         if (!qq.isOnline()) throw ApiError.kernelOffline();
         return switch (method) {
-            case "message.create" -> messages.create(p);
+            case "message.create" -> messages.createResult(p, false);
             case "message.get" -> history.message(p);
             case "message.list" -> history.list(p);
             case "message.delete" -> {
@@ -141,6 +143,11 @@ final class Dispatcher {
             }
             default -> throw ApiError.unsupported(method);
         };
+    }
+
+    /** Unified receipt path used by HTTP message.create (contract mode returns SendReceipt envelope). */
+    Object createMessage(JSONObject params, boolean contractMode) throws Exception {
+        return messages.createResult(params == null ? new JSONObject() : params, contractMode);
     }
 
     // ------------------------------------------------------------------ internal
@@ -212,6 +219,7 @@ final class Dispatcher {
             case "get_forward" -> forwards.get(p);
             case "message_forward", "forward_message" -> write("internal.message_forward", () -> messageOps.forward(p));
             case "voice_to_text", "ptt_to_text" -> messageOps.voiceToText(p);
+            case "media.info", "media_info" -> resources.mediaInfo(p);
             case "request_list", "pending_requests" -> {
                 if (p.optBoolean("refresh", true)) {
                     qq.refreshBuddyReqs();

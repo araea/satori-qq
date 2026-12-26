@@ -44,11 +44,14 @@ public final class HubDeliveryTest {
         List<JSONObject> initial = packets(live);
         check(initial.size() == 1 && initial.get(0).getInt("op") == 4, "READY first");
         JSONObject readyBody = initial.get(0).getJSONObject("body");
-        check(!readyBody.getJSONObject("satori_qq").getString("session_id").isEmpty(), "session identity");
+        check(!readyBody.getJSONObject("platform_extension").getString("session_id").isEmpty(), "session identity");
         check("satori-link/v1".equals(readyBody.optString("contract")), "READY contract version");
-        check(readyBody.optLong("sequence") == 0L && readyBody.optLong("timestamp_ms") > 0, "READY units");
+        check("ready".equals(readyBody.optString("kind")) && readyBody.getJSONObject("payload").getBoolean("ready"), "READY payload shape");
+        check(readyBody.optLong("sequence") > 0L && readyBody.optLong("timestamp_ms") > 0, "READY units");
         check(readyBody.getJSONObject("session").getLong("epoch") > 0, "READY session epoch");
-        check(readyBody.getJSONObject("capabilities").getJSONArray("methods").length() > 20, "READY capabilities");
+        check(readyBody.getJSONObject("payload").getJSONObject("capabilities").getJSONArray("methods").length() > 20, "READY capabilities");
+        check(readyBody.getJSONObject("payload").getJSONObject("capabilities").has("digest"), "READY capability snapshot digest");
+        check(readyBody.getJSONObject("payload").getJSONObject("resume").getBoolean("accepted") == false, "fresh READY resumes nothing");
         ExecutorService pool = Executors.newFixedThreadPool(4);
         List<Future<?>> work = new ArrayList<>();
         for (int n = 0; n < 4; n++) work.add(pool.submit(() -> {
@@ -71,14 +74,19 @@ public final class HubDeliveryTest {
             check(body.getLong("sequence") == next, "event contract sequence");
             check(body.getJSONObject("session").getLong("epoch") == sessionEpoch, "session epoch stays stable");
             check(body.optLong("timestamp_ms") > 0, "event timestamp_ms");
+            check("event".equals(body.optString("kind")) && !body.optString("event_id").isEmpty(), "event envelope metadata");
         }
         long cursor = all.get(100).getJSONObject("body").getLong("sn");
         ByteArrayOutputStream replay = new ByteArrayOutputStream();
         WsConn resumed = connection(replay);
-        hub.onWsText(resumed, new JSONObject().put("op",3).put("body",new JSONObject().put("sn",cursor)).toString());
+        String sessionId = all.get(1).getJSONObject("body").getJSONObject("session").getString("id");
+        hub.onWsText(resumed, new JSONObject().put("op",3).put("body",new JSONObject()
+                .put("resume_after", cursor).put("session_id", sessionId)).toString());
         resumed.flush(2000);
         List<JSONObject> history = packets(replay);
         check(history.size() == 101 && history.get(0).getInt("op") == 4, "READY then exact missing history");
+        check(history.get(0).getJSONObject("body").getJSONObject("payload").getJSONObject("resume").getBoolean("accepted"),
+                "session-scoped resume cursor is accepted");
         for (int i=1; i<history.size(); i++) check(history.get(i).getJSONObject("body").getLong("sn") == all.get(i+100).getJSONObject("body").getLong("sn"), "original replay sequence");
         hub.onWsText(resumed, "{\"op\":3}");
         check(packets(replay).size() == 101, "repeated identify cannot replay again");

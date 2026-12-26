@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SatoriHub implements HttpServer.Handler {
     public static final String APP_NAME = "satori-qq";
-    public static final String APP_VERSION = "0.65.0";
+    public static final String APP_VERSION = "0.66.0";
 
     private final Cfg cfg;
     private final QQClient qq;
@@ -33,6 +33,7 @@ public final class SatoriHub implements HttpServer.Handler {
     private final Monitor monitor;
     private final HttpRoutes routes;
     private final MsgStore store;
+    private final Resources resources;
 
     public SatoriHub(Cfg cfg, QQClient qq, MsgStore store) {
         this.cfg = cfg;
@@ -42,7 +43,7 @@ public final class SatoriHub implements HttpServer.Handler {
         Convert conv = new Convert(qq, store);
         MessageFreshness freshness = new MessageFreshness();
         Directory directory = new Directory(qq, store);
-        Resources resources = new Resources(qq, store, identity);
+        resources = new Resources(qq, store, identity);
         OutboundGate gate = new OutboundGate(cfg, qq, identity);
         Lookup lookup = new Lookup(qq, store, conv, directory);
 
@@ -59,7 +60,7 @@ public final class SatoriHub implements HttpServer.Handler {
         inbound = new Inbound(cfg, qq, store, conv, identity, directory, history, reactions, requests, events, sender);
 
         // 换号时旧账号的缓存一律作废：别让新登录看到上一个号的消息与资源。
-        monitor = new Monitor(cfg, qq, identity, events, gate, inbound, store, () -> {
+        monitor = new Monitor(cfg, qq, identity, events, gate, inbound, store, resources, () -> {
             requests.reset();
             reactions.reset();
             store.clear();
@@ -70,8 +71,8 @@ public final class SatoriHub implements HttpServer.Handler {
             history.reset();
         });
         dispatcher = new Dispatcher(qq, identity, gate, directory, messages, history, reactions, groupOps,
-                requests, forwards, monitor, new MessageOps(qq, lookup, directory));
-        routes = new HttpRoutes(cfg, qq, identity, store, resources, gate, dispatcher, monitor, webhooks);
+                requests, forwards, monitor, new MessageOps(qq, lookup, directory), resources);
+        routes = new HttpRoutes(cfg, qq, identity, store, resources, gate, dispatcher, monitor, webhooks, events);
     }
 
     public void start() {
@@ -81,7 +82,8 @@ public final class SatoriHub implements HttpServer.Handler {
         // 才收，长年不重启的 QQ 就会一直攒着。这里每小时收一次一小时前的，正常发送不受影响。
         Workers.scheduler().scheduleWithFixedDelay(() -> {
             try {
-                int deleted = Media.cleanTemp(store.protectedResourcePaths());
+                int deleted = resources.cleanup();
+                deleted += Media.cleanTemp(store.protectedResourcePaths());
                 if (deleted > 0) L.i("temp media cleaned: " + deleted + " files");
             } catch (Throwable t) {
                 L.e("temp media cleanup", t);

@@ -6,6 +6,7 @@ import com.satori.qq.satori.Codec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -163,6 +164,7 @@ final class Capabilities {
             case "message_forward" -> "message_id 或 message_ids[]（同一来源）, target 或 targets[]（群号 / private:QQ号，≤10）, channel_id?（来源，消息不在缓存时用）";
             case "voice_to_text" -> "message_id, channel_id?, wait?（秒，默认 12）；返回 {text}";
             case "request_list" -> "refresh?（默认 true）；返回 {data:[未处理的 friend-request / guild-member-request / guild-request 事件]}";
+            case "media.info" -> "uri（internal: 资源链接）；返回统一 MediaRef 元数据";
             default -> "";
         };
     }
@@ -180,6 +182,7 @@ final class Capabilities {
             case "message_forward" -> "把已有消息原样转发到别的群或私聊（媒体不重传）";
             case "voice_to_text" -> "QQ 自带的语音转文字";
             case "request_list" -> "还没处理的好友申请、入群申请与群邀请";
+            case "media.info" -> "读取 internal 媒体的 owner/mime/filename/sha256/TTL/range 元数据";
             case "capabilities" -> "这份目录本身";
             case "compat", "selftest" -> "内核兼容性自检";
             case "restart" -> "重启 QQ 进程";
@@ -210,14 +213,15 @@ final class Capabilities {
     private static final List<String> CORE_READ = Arrays.asList(
             "get_forward", "reaction_summary", "title_display", "chat_screenshot",
             "message_search", "message_context", "voice_to_text", "request_list",
-            "search_probe", "status", "version", "capabilities", "compat", "stealth");
+            "media.info", "media_info", "search_probe", "status", "version", "capabilities",
+            "compat", "stealth");
 
     /** 核心内部动作的完整名单；目录、`actions` 与 {@link #declares} 共用。 */
     private static final List<String> CORE_ACTIONS = Arrays.asList(
             "poke", "invite", "reaction_clear", "reaction_summary",
             "card", "special_title", "title_display", "honor_display", "sign", "essence",
             "dice", "rps", "get_forward", "chat_screenshot", "message_search", "message_context",
-            "message_forward", "voice_to_text", "request_list", "search_probe",
+            "message_forward", "voice_to_text", "request_list", "media.info", "search_probe",
             "capabilities", "compat", "status", "version", "stealth", "clean_cache", "restart");
 
     private static volatile JSONObject cached;
@@ -286,21 +290,8 @@ final class Capabilities {
             (spec.write ? writes : reads).put(spec.name);
             for (String alias : spec.alias) params.put(alias, "别名，等价于 " + spec.name);
         }
-        return new JSONObject()
-                // 与 satori-wx 共用的口径：adapter / version / platform / standard_methods / unsupported /
-                // event_types / message_elements / limits。acumen 按它协商，不靠适配器名字猜。
-                .put("contract", "satori-link/v1")
-                .put("adapter", Identity.ADAPTER)
-                .put("version", SatoriHub.APP_VERSION)
-                .put("platform", Identity.PLATFORM)
-                .put("platform_profile", Identity.platformProfile())
-                // Contract v1 names the same three lists without adapter-specific prefixes.
-                .put("methods", Identity.standardMethods())
-                .put("events", array("message-created", "message-deleted", "guild-added", "guild-updated", "guild-removed", "channel-added", "channel-updated", "channel-removed", "guild-member-added", "guild-member-updated", "guild-member-removed", "reaction-added", "reaction-removed", "friend-request", "guild-member-request", "guild-request", "internal", "login-updated"))
-                .put("elements", array("text", "at", "sharp", "quote", "emoji", "a", "br", "p", "img", "audio", "video", "file", "message"))
+        JSONObject extension = new JSONObject()
                 .put("standard_methods", Identity.standardMethods())
-                .put("unsupported", array("reaction.clear", "message.update", "channel.create", "channel.delete",
-                        "guild.role.create", "guild.role.update", "guild.role.delete"))
                 .put("event_types", array("message-created", "message-deleted",
                         "guild-added", "guild-updated", "guild-removed",
                         "channel-added", "channel-updated", "channel-removed",
@@ -310,17 +301,6 @@ final class Capabilities {
                         "internal", "login-updated"))
                 .put("message_elements", array("text", "at", "sharp", "quote", "emoji", "a", "br", "p",
                         "img", "audio", "video", "file", "message"))
-                .put("limits", new JSONObject()
-                        .put("upload_bytes", HttpServer.MAX_UPLOAD_BYTES)
-                        .put("inline_media_bytes", 12L << 20)
-                        .put("inline_image_bytes", 8L << 20)
-                        .put("message_elements", 8)
-                        .put("messages_per_request", 16)
-                        .put("images_per_message", 4)
-                        .put("send_timeout_ms", 30_000))
-                .put("actions", actions)
-                // 机器可读的目录：一条能力一行。客户端照它把所有动作摆给模型，
-                // 不必为每一条手写工具 Schema（见 docs/SATORI_SUPPORT.md）。
                 .put("catalog", catalog())
                 .put("special_faces", new JSONObject()
                         .put("dice", Codec.DICE_FACE).put("rps", Codec.RPS_FACE)
@@ -328,7 +308,65 @@ final class Capabilities {
                 .put("params", params)
                 .put("read_actions", reads)
                 .put("write_actions", writes)
-                // 曾经有过、现在没有的动作。客户端按这个把能力标成不可用，不必逐轮试。
-                .put("removed", removed());
+                .put("removed", removed())
+                .put("contract_receipt", true)
+                .put("media_info", true)
+                .put("app_version", SatoriHub.APP_VERSION)
+                .put("contract", "satori-link/v1");
+        JSONObject out = new JSONObject()
+                // 与 satori-wx 共用的口径：adapter / version / platform / methods / events / elements / actions /
+                // unsupported / limits / platform_profile，另附可校验的能力摘要 digest。
+                .put("contract", "satori-link/v1")
+                .put("adapter", Identity.ADAPTER)
+                .put("version", SatoriHub.APP_VERSION)
+                .put("platform", Identity.PLATFORM)
+                .put("platform_profile", Identity.platformProfile())
+                .put("methods", Identity.standardMethods())
+                .put("events", array("message-created", "message-deleted", "guild-added", "guild-updated", "guild-removed",
+                        "channel-added", "channel-updated", "channel-removed", "guild-member-added",
+                        "guild-member-updated", "guild-member-removed", "reaction-added", "reaction-removed",
+                        "friend-request", "guild-member-request", "guild-request", "internal", "login-updated"))
+                .put("elements", array("text", "at", "sharp", "quote", "emoji", "a", "br", "p", "img", "audio", "video", "file", "message"))
+                .put("actions", actions)
+                .put("unsupported", array("reaction.clear", "message.update", "channel.create", "channel.delete",
+                        "guild.role.create", "guild.role.update", "guild.role.delete"))
+                .put("limits", new JSONObject()
+                        .put("upload_bytes", HttpServer.MAX_UPLOAD_BYTES)
+                        .put("media_max_bytes", HttpServer.MAX_UPLOAD_BYTES)
+                        .put("inline_media_bytes", 12L << 20)
+                        .put("inline_image_bytes", 8L << 20)
+                        .put("message_elements", 8)
+                        .put("messages_per_request", 16)
+                        .put("images_per_message", 4)
+                        .put("send_timeout_ms", 30_000)
+                        .put("media_ttl_ms", 300_000)
+                        .put("media_received_ttl_ms", 604_800_000L)
+                        .put("media_streaming", true)
+                        .put("media_range", true)
+                        .put("replay_events", 4096)
+                        .put("heartbeat_ms", 15_000))
+                .put("platform_extension", extension);
+        // Capabilities payload itself must stay contract-shaped; the digest covers the payload
+        // without `digest` using canonical sorted-key JSON (same as host/Rust).
+        JSONObject payload = new JSONObject();
+        for (Iterator<?> it = out.keys(); it.hasNext(); ) {
+            String k = String.valueOf(it.next());
+            if ("contract".equals(k) || "adapter".equals(k) || "platform".equals(k) || "version".equals(k)) continue;
+            payload.put(k, out.opt(k));
+        }
+        payload.put("updated_at_ms", System.currentTimeMillis());
+        payload.put("version", 1);
+        payload.put("digest", Json.sha256Hex(Json.canonical(payload)));
+        // Keep contract/adapter/platform/version at the top level for direct /internal/capabilities
+        // readers while the payload remains the canonical capability snapshot.
+        out.put("digest", payload.opt("digest"));
+        out.put("updated_at_ms", payload.opt("updated_at_ms"));
+        out.put("version", payload.opt("version"));
+        // Capability snapshot is strictly contract-shaped; platform metadata lives in
+        // platform_extension and never at the top level.
+        out.remove("contract");
+        out.remove("adapter");
+        out.remove("platform");
+        return out;
     }
 }

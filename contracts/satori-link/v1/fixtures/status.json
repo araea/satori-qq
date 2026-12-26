@@ -1,0 +1,77 @@
+{
+  "contract": "satori-link/v1",
+  "adapter": "satori-qq",
+  "platform": "red",
+  "version": "0.66.0",
+  "enabled": true,
+  "ready": true,
+  "online": true,
+  "listening": true,
+  "auth_mode": "bearer",
+  "self_id": "10001",
+  "uptime_ms": 123456,
+  "session": {
+    "id": "qq-session-01",
+    "epoch": 7,
+    "sequence": 42
+  },
+  "capabilities": {
+    "digest": "3c7dd3990bdc5d1bc0af4fa487754b2273dd4af91107a5716317c499eade2a09",
+    "version": 1,
+    "updated_at_ms": 1766742000000
+  },
+  "send": {
+    "sent": 3,
+    "failed": 0,
+    "rejected": 0,
+    "unknown": 0,
+    "outcome_unknown": 0,
+    "accepted": 3
+  },
+  "events": {
+    "sequence": 42,
+    "emitted": 42,
+    "clients": 1,
+    "replay": 42,
+    "dropped": 0,
+    "heartbeat_ms": 15000
+  },
+  "heartbeat": {
+    "interval_ms": 15000,
+    "pings": 10,
+    "pongs": 10,
+    "reaped": 0,
+    "last_pong_ms": 1766742000000
+  },
+  "media": {
+    "uploaded": 2,
+    "served": 5,
+    "bytes_served": 20480,
+    "evicted": 0,
+    "rejected": 0,
+    "expired": 0,
+    "ttl_ms": 300000,
+    "max_bytes": 52428800,
+    "streaming": true,
+    "range": true
+  },
+  "queue": {
+    "depth": 0,
+    "max_depth": 8,
+    "timeout_ms": 30000,
+    "admitted": 3,
+    "rejected": 0
+  },
+  "circuit": {
+    "state": "closed",
+    "consecutive_failures": 0,
+    "open_until_ms": 0,
+    "opened": 0,
+    "threshold": 3,
+    "open_ms": 120000
+  },
+  "platform_extension": {
+    "qq_version": "9.5.5",
+    "send_diag": "pending=0 last=none"
+  }
+}

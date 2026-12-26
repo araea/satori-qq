@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import com.satori.qq.L;
+import com.satori.qq.core.Json;
 import com.satori.qq.xp.Reflect;
 import java.io.File;
 import java.io.FileInputStream;
@@ -201,6 +202,23 @@ public final class Media {
     /** The directory uploads are streamed into, so {@link #adoptUpload} can rename within it. */
     public static File uploadDir() { return tempDir(); }
 
+    /** True when the path is a file owned by this module's temp cache (safe for TTL cleanup). */
+    public static boolean isOwnedTempPath(String path) {
+        if (path == null || path.isEmpty()) return false;
+        String abs = new File(path).getAbsolutePath();
+        try {
+            if (abs.startsWith(tempDir().getAbsolutePath() + "/")) return true;
+            if (abs.startsWith(uploadRecvDir().getAbsolutePath() + "/")) return true;
+        } catch (Throwable ignore) {}
+        return false;
+    }
+
+    /** Streamed SHA-256 of a local file; hex lowercase or empty on error. */
+    public static String sha256Hex(File file) {
+        String value = Json.sha256File(file);
+        return value == null ? "" : value;
+    }
+
     /**
      * Take a file the multipart reader already wrote (in {@link #uploadDir}) as a finished upload:
      * give it a name with the right extension and hand back the final file. The bytes are never
@@ -270,10 +288,6 @@ public final class Media {
         if (spec.startsWith("http://") || spec.startsWith("https://")) return download(dir, spec);
         File direct = new File(spec);
         if (direct.isFile()) return direct;
-        if (spec.length() > 256 && spec.matches("[A-Za-z0-9+/=\\r\\n]+")) {
-            try { return writeTmp(dir, Base64.getDecoder().decode(spec.replaceAll("\\s", ""))); }
-            catch (Throwable ignore) {}
-        }
         return null;
     }
 

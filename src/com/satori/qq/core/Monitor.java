@@ -37,6 +37,7 @@ final class Monitor {
     private final OutboundGate gate;
     private final Inbound inbound;
     private final MsgStore store;
+    private final Resources resources;
     private final Runnable clearAccountState;
     private volatile HttpServer server;
     private volatile StatusNotice notice;
@@ -64,7 +65,8 @@ final class Monitor {
     private String stageWritten = "";
 
     Monitor(Cfg cfg, QQClient qq, Identity identity, Events events, OutboundGate gate, Inbound inbound,
-            MsgStore store, Runnable clearAccountState) {
+            MsgStore store, Resources resources, Runnable clearAccountState) {
+        this.resources = resources;
         this.cfg = cfg;
         this.qq = qq;
         this.identity = identity;
@@ -535,17 +537,103 @@ final class Monitor {
      * Unauthenticated, local-only liveness an operator/tooling can poll to tell a truly-online
      * hub from "port up but kernel offline" without an activity dump.
      */
-    JSONObject healthz() throws Exception {
+    private JSONObject capabilitySummary() throws Exception {
+        JSONObject cap = Capabilities.build();
         return new JSONObject()
+                .put("digest", cap.optString("digest", ""))
+                .put("version", cap.optLong("version", 1))
+                .put("updated_at_ms", cap.optLong("updated_at_ms", 0));
+    }
+
+    private JSONObject sessionSummary() throws Exception {
+        return new JSONObject()
+                .put("id", events.sessionId())
+                .put("epoch", events.sessionEpoch())
+                .put("sequence", events.currentSequence());
+    }
+
+    private JSONObject sendSummary() throws Exception {
+        return SendReceipts.stats();
+    }
+
+    private JSONObject queueSummary() throws Exception {
+        JSONObject guard = gate.stats();
+        return new JSONObject()
+                .put("depth", guard.optInt("queued", 0))
+                .put("max_depth", guard.optInt("max_queued", 0))
+                .put("timeout_ms", guard.optLong("queue_timeout_ms", 0))
+                .put("admitted", guard.optLong("admitted", 0))
+                .put("rejected", guard.optLong("rejected", 0));
+    }
+
+    private JSONObject circuitSummary() throws Exception {
+        JSONObject guard = gate.stats();
+        return new JSONObject()
+                .put("state", guard.optString("circuit_state", "closed"))
+                .put("consecutive_failures", guard.optInt("consecutive_failures", 0))
+                .put("open_until_ms", guard.optLong("circuit_open_until_epoch_ms", 0))
+                .put("opened", guard.optLong("circuit_opened", 0))
+                .put("threshold", guard.optInt("failure_threshold", 0))
+                .put("open_ms", guard.optLong("circuit_open_ms", 0));
+    }
+
+    private JSONObject platformInfo(boolean health) throws Exception {
+        JSONObject ext = new JSONObject()
+                .put("qq_version", qq.qqVersion())
+                .put("qq_version_code", qq.qqVersionCode())
+                .put("android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
+                .put("online_detail", qq.onlineDetail())
+                .put("compat", compatSummary())
+                .put("qq_upgrade", upgrade.recent())
+                .put("notice", noticeDiag())
+                .put("wakelock", wakeLockDiag())
+                .put("keepalive", Keepalive.diag())
+                .put("send_diag", qq.sendDiag())
+                .put("kernel_foreground", qq.kernelForegroundDiag())
+                .put("name_guard", nameGuard)
+                .put("stealth", Stealth.summary())
+                .put("sso", new JSONObject()
+                        .put("hooked", PacketSvc.ssoHookInstalled())
+                        .put("native", Xp.ssoHookInfo())
+                        .put("failures", PacketSvc.ssoFailures())
+                        .put("session_errors", PacketSvc.ssoSessionErrors())
+                        .put("log", new JSONArray(PacketSvc.ssoLog())))
+                .put("session_diag", qq.sessionDiag())
+                .put("loader", qq.loaderDiag());
+        return ext;
+    }
+
+    JSONObject healthz() throws Exception {
+        boolean online = qq.isOnline();
+        boolean listening = listening();
+        JSONObject ext = platformInfo(true);
+        return new JSONObject()
+                .put("contract", "satori-link/v1")
                 .put("name", SatoriHub.APP_NAME)
+                .put("adapter", Identity.ADAPTER)
+                .put("platform", Identity.PLATFORM)
                 .put("version", SatoriHub.APP_VERSION)
                 .put("enabled", cfg.enabled)
+                .put("ready", listingReady(online, listening))
+                .put("ok", online && listening)
+                .put("online", online)
+                .put("online_detail", qq.onlineDetail())
+                .put("listening", listening)
+                .put("auth_mode", cfg.token != null && !cfg.token.isEmpty() ? "bearer" : "disabled")
+                .put("self_id", identity.selfUin())
+                .put("uptime_ms", Math.max(0, System.currentTimeMillis() - bootAtMs))
+                .put("session", sessionSummary())
+                .put("capabilities", capabilitySummary())
+                .put("send", sendSummary())
+                .put("events", events.stats())
+                .put("heartbeat", events.heartbeatStats())
+                .put("media", resources.stats())
+                .put("queue", queueSummary())
+                .put("circuit", circuitSummary())
+                .put("platform_extension", ext)
+                // Legacy top-level fields consumed by the module WebUI.
                 .put("config_revision", cfg.revision)
                 .put("config_status", cfg.source)
-                .put("online", qq.isOnline())
-                .put("online_detail", qq.onlineDetail())
-                .put("listening", listening())
-                .put("self_id", identity.selfUin())
                 .put("qq_version", qq.qqVersion())
                 .put("qq_version_code", qq.qqVersionCode())
                 .put("android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
@@ -555,26 +643,16 @@ final class Monitor {
                 .put("connections", connections())
                 .put("notice", noticeDiag())
                 .put("wakelock", wakeLockDiag())
-                // 抗冻状态：adj 低于本机 freezer 阈值（900）就不会被冻，
-                // service 是「让 QQ 自己的服务保持已启动」那一步的结果。
                 .put("keepalive", Keepalive.diag())
-                .put("send", qq.sendDiag())
                 .put("kernel_foreground", qq.kernelForegroundDiag())
                 .put("name_guard", nameGuard)
-                // 痕迹自检摘要：宿主自己能不能按名字扫到模块（明细在 internal/stealth）。
                 .put("stealth", Stealth.summary())
-                // 模块自己发的 SSO 请求失败了几条。`session_errors` 涨了说明有请求
-                // 撞上 QQ 认「票据失效」的那组错误码——即「接口层把会话打废」，
-                // 而不是环境检测。这是把踢线成因分开的判据，详见 PacketSvc。
-                .put("sso", new JSONObject()
-                        .put("hooked", PacketSvc.ssoHookInstalled())
-                        .put("native", Xp.ssoHookInfo())
-                        .put("failures", PacketSvc.ssoFailures())
-                        .put("session_errors", PacketSvc.ssoSessionErrors())
-                        .put("log", new JSONArray(PacketSvc.ssoLog())))
-                .put("session", qq.sessionDiag())
+                .put("sso", ext.optJSONObject("sso"))
+                .put("session", sessionSummary())
                 .put("loader", qq.loaderDiag());
     }
+
+    private boolean listingReady(boolean online, boolean listening) { return online && listening; }
 
     private String noticeDiag() {
         if (!cfg.enabled) return "off";
@@ -601,20 +679,37 @@ final class Monitor {
     /** internal/status。 */
     JSONObject status() throws Exception {
         boolean online = qq.isOnline();
+        boolean listening = listening();
         return new JSONObject()
+                .put("contract", "satori-link/v1")
+                .put("adapter", Identity.ADAPTER)
+                .put("platform", Identity.PLATFORM)
+                .put("version", SatoriHub.APP_VERSION)
                 .put("enabled", cfg.enabled)
+                .put("ready", online && listening)
                 .put("online", online)
+                .put("listening", listening)
+                .put("auth_mode", cfg.token != null && !cfg.token.isEmpty() ? "bearer" : "disabled")
+                .put("self_id", identity.selfUin())
+                .put("uptime_ms", Math.max(0, System.currentTimeMillis() - bootAtMs))
+                .put("session", sessionSummary())
+                .put("capabilities", capabilitySummary())
+                .put("send", sendSummary())
+                .put("events", events.stats())
+                .put("heartbeat", events.heartbeatStats())
+                .put("media", resources.stats())
+                .put("queue", queueSummary())
+                .put("circuit", circuitSummary())
+                .put("platform_extension", platformInfo(false))
+                // legacy fields
                 .put("online_detail", qq.onlineDetail())
                 .put("good", online)
                 .put("online_since_epoch_ms", gate.onlineSinceMs())
                 .put("outbound_guard", gate.stats())
-                .put("heartbeat", events.heartbeatStats())
                 .put("keepalive", Keepalive.diag())
-                // QQ 自己的环境结论（只读探针）
                 .put("qsec", EnvProbe.snapshot())
                 .put("stealth", Stealth.snapshot())
                 .put("inbound", inbound.stats())
-                .put("events", events.stats())
                 .put("outbound_guard_ok", true);
     }
 

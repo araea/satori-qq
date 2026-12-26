@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -151,6 +152,11 @@ public final class ResourceIndex {
     }
 
     public String put(String type, String preferredId, String path, String url, String name, long size) {
+        return put(type, preferredId, path, url, name, size, "", "", "", 0);
+    }
+
+    public String put(String type, String preferredId, String path, String url, String name, long size,
+                      String mime, String sha256, String ownerLogin, long expiresAtMs) {
         synchronized (this) {
             String safeType = sanitizeType(type);
             String id = resolveId(safeType, preferredId, path, url);
@@ -165,11 +171,30 @@ public final class ResourceIndex {
             if (url != null && !url.isEmpty()) r.url = url;
             if (name != null && !name.isEmpty()) r.name = name;
             if (size > 0) r.size = size;
+            if (mime != null && !mime.isEmpty()) r.mime = mime;
+            if (sha256 != null && !sha256.isEmpty()) r.sha256 = sha256;
+            if (ownerLogin != null && !ownerLogin.isEmpty()) r.ownerLogin = ownerLogin;
+            if (expiresAtMs > 0) r.expiresAtMs = expiresAtMs;
             r.learnedAt = System.currentTimeMillis();
             trimLocked();
             appendLocked(encode(r));
             return id;
         }
+    }
+
+    /** Remove expired entries; returns the removed resources so the caller can delete owned files. */
+    public synchronized List<MsgStore.Resource> expire(long now) {
+        List<MsgStore.Resource> expired = new ArrayList<>();
+        Iterator<Map.Entry<String, MsgStore.Resource>> it = map.entrySet().iterator();
+        while (it.hasNext()) {
+            MsgStore.Resource r = it.next().getValue();
+            if (r != null && r.expiresAtMs > 0 && r.expiresAtMs <= now) {
+                expired.add(r);
+                it.remove();
+            }
+        }
+        if (!expired.isEmpty()) compactLocked();
+        return expired;
     }
 
     public MsgStore.Resource get(String id) {
@@ -219,6 +244,7 @@ public final class ResourceIndex {
         synchronized (this) {
             Set<String> out = new HashSet<>();
             long now = System.currentTimeMillis();
+            // expired entries are returned by expire(); never protect them forever.
             long recentCutoff = now - 12L * 3600L * 1000L;
             long budget = 512L * 1024 * 1024;
             List<MsgStore.Resource> newest = new ArrayList<>(map.values());
@@ -229,6 +255,7 @@ public final class ResourceIndex {
                 boolean noUrl = r.url == null || r.url.isEmpty();
                 File f = new File(r.path);
                 if (!f.isFile()) continue;
+                if (r.expiresAtMs > 0 && r.expiresAtMs <= now) continue;
                 if (r.learnedAt >= recentCutoff || (noUrl && protectedUploads < 2048 && budget >= f.length())) {
                     out.add(f.getAbsolutePath());
                     if (noUrl) { protectedUploads++; budget -= Math.max(0, f.length()); }
@@ -322,7 +349,8 @@ public final class ResourceIndex {
         return String.join("\t",
                 esc(r.id), esc(r.type), esc(r.path), esc(r.url), esc(r.name),
                 Long.toString(r.size), Long.toString(r.learnedAt), Integer.toString(r.chatType),
-                esc(r.peerUid), Long.toString(r.msgId), Long.toString(r.elementId), Long.toString(r.fileModelId));
+                esc(r.peerUid), Long.toString(r.msgId), Long.toString(r.elementId), Long.toString(r.fileModelId),
+                esc(r.mime), esc(r.sha256), esc(r.ownerLogin), Long.toString(r.expiresAtMs));
     }
 
     static MsgStore.Resource decode(String line) {
@@ -341,6 +369,12 @@ public final class ResourceIndex {
         r.msgId = parseLongSafe(p[9]);
         r.elementId = parseLongSafe(p[10]);
         r.fileModelId = parseLongSafe(p[11]);
+        if (p.length >= 16) {
+            r.mime = p[12];
+            r.sha256 = p[13];
+            r.ownerLogin = p[14];
+            r.expiresAtMs = parseLongSafe(p[15]);
+        }
         return r;
     }
 

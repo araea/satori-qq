@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +35,7 @@ public final class Multipart {
         /** Where the part's bytes were written. The caller owns (renames or deletes) it. */
         public File file;
         public long size;
+        public String sha256 = "";
     }
 
     /** A part (or the whole body) went past the size the caller allows: a 413, not a 400. */
@@ -86,7 +88,7 @@ public final class Multipart {
                 part.file = File.createTempFile("ntm", ".part", dir);
                 out.add(part);
                 if (out.size() > MAX_PARTS) throw new IllegalArgumentException("too many multipart parts");
-                part.size = copyPart(w, nextMarker, part.file, maxPartBytes);
+                part.size = copyPart(w, nextMarker, part.file, maxPartBytes, part);
             }
             return out;
         } catch (IOException | RuntimeException e) {
@@ -114,21 +116,28 @@ public final class Multipart {
      * Returns the data length. The last {@code nextMarker.length - 1} bytes of the window are held
      * back each round, so a delimiter split across two reads is still found.
      */
-    private static long copyPart(Window w, byte[] nextMarker, File file, long max) throws IOException {
+    private static long copyPart(Window w, byte[] nextMarker, File file, long max, Part part) throws IOException {
         long size = 0;
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (Exception e) { throw new IOException("SHA-256 unavailable", e); }
         try (OutputStream sink = new FileOutputStream(file)) {
             while (true) {
                 int at = indexOf(w.buf, w.pos, w.end, nextMarker);
                 if (at >= 0) {
-                    sink.write(w.buf, w.pos, at - w.pos);
-                    size += at - w.pos;
+                    int n = at - w.pos;
+                    sink.write(w.buf, w.pos, n);
+                    digest.update(w.buf, w.pos, n);
+                    size += n;
                     w.pos = at + nextMarker.length;
                     if (size > max) throw new TooLarge("multipart part exceeds " + max + " bytes");
+                    part.sha256 = hex(digest.digest());
                     return size;
                 }
                 int safe = (w.end - w.pos) - (nextMarker.length - 1);
                 if (safe > 0) {
                     sink.write(w.buf, w.pos, safe);
+                    digest.update(w.buf, w.pos, safe);
                     size += safe;
                     w.pos += safe;
                     if (size > max) throw new TooLarge("multipart part exceeds " + max + " bytes");
@@ -136,6 +145,12 @@ public final class Multipart {
                 if (!w.more()) throw new IllegalArgumentException("multipart part not terminated");
             }
         }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) out.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+        return out.toString();
     }
 
     /** A sliding read buffer: bytes in {@code buf[pos, end)} are read from the stream and unconsumed. */

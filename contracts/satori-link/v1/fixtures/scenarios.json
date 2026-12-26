@@ -1,15 +1,120 @@
 {
-  "contract": "satori-link/v1", "version": 1,
-  "adapters": ["satori-wx", "satori-qq"],
+  "contract": "satori-link/v1",
+  "version": 1,
+  "adapters": [
+    "satori-wx",
+    "satori-qq"
+  ],
   "scenarios": [
-    {"id":"ready", "assert":["first_frame_is_ready", "ready_has_login_and_capabilities"]},
-    {"id":"reconnect", "assert":["session_epoch_changes_on_restart", "old_sequence_not_reused"]},
-    {"id":"event_replay", "assert":["sequence_strictly_increases", "resume_after_replays_only_new_events"]},
-    {"id":"send_text_image_file", "assert":["same_idempotency_key", "media_ref_uses_bytes_and_mime"]},
-    {"id":"partial_success", "assert":["status_partial", "sent_count_less_than_requested"]},
-    {"id":"slow_send_control_plane", "assert":["control_request_completes_while_send_is_pending"]},
-    {"id":"upload_too_large", "assert":["error_category_invalid_target", "retry_class_never"]},
-    {"id":"unsupported_method", "assert":["error_category_unsupported", "retry_class_never"]},
-    {"id":"uncertain_receipt", "assert":["status_unknown", "no_automatic_resend", "error_category_outcome_unknown"]}
+    {
+      "id": "ready",
+      "assert": [
+        "first_frame_is_ready",
+        "ready_has_login_and_capabilities"
+      ]
+    },
+    {
+      "id": "reconnect",
+      "assert": [
+        "session_epoch_changes_on_restart",
+        "old_sequence_not_reused"
+      ]
+    },
+    {
+      "id": "event_replay",
+      "assert": [
+        "sequence_strictly_increases",
+        "resume_after_replays_only_new_events"
+      ]
+    },
+    {
+      "id": "send_text_image_file",
+      "assert": [
+        "same_idempotency_key",
+        "media_ref_uses_bytes_and_mime"
+      ]
+    },
+    {
+      "id": "partial_success",
+      "assert": [
+        "status_partial",
+        "sent_count_less_than_requested"
+      ]
+    },
+    {
+      "id": "slow_send_control_plane",
+      "assert": [
+        "control_request_completes_while_send_is_pending"
+      ]
+    },
+    {
+      "id": "upload_too_large",
+      "assert": [
+        "error_category_invalid_target",
+        "retry_class_never"
+      ]
+    },
+    {
+      "id": "unsupported_method",
+      "assert": [
+        "error_category_unsupported",
+        "retry_class_never"
+      ]
+    },
+    {
+      "id": "uncertain_receipt",
+      "assert": [
+        "status_unknown",
+        "no_automatic_resend",
+        "error_category_outcome_unknown"
+      ]
+    },
+    {
+      "id": "capability_snapshot_cache",
+      "assert": [
+        "digest_matches_canonical_capability",
+        "limits_include_media_contract",
+        "cached_on_connect_and_reconnect"
+      ]
+    },
+    {
+      "id": "auth_unified",
+      "assert": [
+        "http_missing_401_invalid_403",
+        "ws_identify_missing_or_invalid_close_4004",
+        "login_selectors_optional_single_account_but_never_cross_account"
+      ]
+    },
+    {
+      "id": "heartbeat",
+      "assert": [
+        "server_sends_satori_ping",
+        "pong_updates_liveness",
+        "idle_peer_closed_4008"
+      ]
+    },
+    {
+      "id": "media_ref_contract",
+      "assert": [
+        "owner_login_mime_filename_sha256",
+        "streaming_range_ttl_max_bytes",
+        "range_and_expiry_failure_semantics"
+      ]
+    },
+    {
+      "id": "send_receipt_retry_classes",
+      "assert": [
+        "wx_polling_confirm_maps_to_receipt",
+        "qq_callback_stabilize_queue_circuit_rate_maps_to_receipt",
+        "unknown_never_auto_retries"
+      ]
+    },
+    {
+      "id": "health_status_consistent",
+      "assert": [
+        "health_and_status_share_contract_fields",
+        "platform_details_in_platform_extension"
+      ]
+    }
   ]
 }

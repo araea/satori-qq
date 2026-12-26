@@ -72,8 +72,12 @@ final class Identity {
                 .put("avatar_template", "https://q.qlogo.cn/headimg_dl?dst_uin={id}&spec=640")
                 .put("self_chat", "self_id")
                 .put("peer_reject_prefixes", new JSONArray().put("wxid_").put("gh_"))
-                .put("peer_reject_suffixes", new JSONArray().put("@chatroom"));
+                .put("peer_reject_suffixes", new JSONArray().put("@chatroom"))
+                .put("official_prefixes", new JSONArray().put("openim"))
+                .put("official_numeric_prefixes", new JSONArray().put("2854").put("3889"));
     }
+
+    String loginId() throws Exception { return PLATFORM + ":" + selfUin(); }
 
     /** 事件里重复出现的 login 每条约 200 字节；按账号昵称缓存，事件热路径不再每条约 JSON。 */
     private volatile JSONObject slimCache;

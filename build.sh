@@ -11,6 +11,11 @@
 set -e
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 R=${SATORI_QQ_ROOT:-$SCRIPT_DIR}
+VER_NAME=$(sed -n 's/^version=//p' "$R/module.prop")
+CACHE_ROOT=${SATORI_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/araea}
+# Keep dex, APK/module zips, class files and logs out of the checkout unless a caller explicitly
+# supplies SATORI_QQ_OUT for a release staging directory.
+OUT=${SATORI_QQ_OUT:-$CACHE_ROOT/satori-qq/$VER_NAME}
 # Android SDK 的 android.jar：优先 ANDROID_JAR，其次仓库旁的 ~/dev/android，最后是旧路径。
 if [ -z "${ANDROID_JAR:-}" ]; then
   for c in "$HOME/dev/android/platform/android-35/android.jar" \
@@ -22,32 +27,70 @@ if [ -z "${ANDROID_JAR:-}" ]; then
 fi
 [ -f "${ANDROID_JAR:-}" ] || { echo "找不到 android-35/android.jar，设 ANDROID_JAR 指过去" >&2; exit 1; }
 R8=$R/libs/r8.jar
-OUT=${SATORI_QQ_OUT:-$R/build}
 MODULE=$OUT/module
 
-VER_NAME=$(sed -n 's/^version=//p' $R/module.prop)
 VER_CODE=$(sed -n 's/^versionCode=//p' $R/module.prop)
 grep -q "APP_VERSION = \"$VER_NAME\"" $R/src/com/satori/qq/core/SatoriHub.java \
   || { echo "SatoriHub.APP_VERSION 与 module.prop 的 version=$VER_NAME 不一致" >&2; exit 1; }
 
 echo "== 1. javac =="
-rm -rf $OUT/classes && mkdir -p $OUT/classes
-find $R/src -name '*.java' > $OUT/sources.txt
-javac --release 17 -classpath $ANDROID_JAR:$R/libs/json.jar -encoding UTF-8 \
-  -Xlint:all,-deprecation,-serial,-rawtypes -d $OUT/classes @$OUT/sources.txt
-echo "   compiled $(find $OUT/classes -name '*.class' | wc -l) classes"
+mkdir -p "$OUT/classes"
+find "$R/src" -name '*.java' -print | sort > "$OUT/sources.txt"
+SOURCE_MAP="$OUT/java-sources.sha256"
+NEW_SOURCE_MAP="$OUT/java-sources.sha256.new"
+while IFS= read -r src; do sha256sum "$src"; done < "$OUT/sources.txt" > "$NEW_SOURCE_MAP"
+SOURCE_DIGEST=$(cat "$NEW_SOURCE_MAP"; sha256sum "$ANDROID_JAR" "$R/libs/json.jar")
+SOURCE_DIGEST=$(printf '%s\n' "$SOURCE_DIGEST" | sha256sum | awk '{print $1}')
+STAMP="$OUT/.java-source-$SOURCE_DIGEST"
+if [ ! -f "$STAMP" ]; then
+  # A deleted source can leave stale classes. A digest change with the same source set is compiled
+  # incrementally; the explicit full switch remains available for generated API changes.
+  PREV=$(find "$OUT" -maxdepth 1 -name '.java-source-*' -print -quit)
+  if [ -z "$PREV" ] || [ ! -f "$SOURCE_MAP" ] || ! cmp -s <(cut -d' ' -f3- "$SOURCE_MAP") <(cut -d' ' -f3- "$NEW_SOURCE_MAP") || [[ "${SATORI_QQ_FULL_JAVAC:-0}" == 1 ]]; then
+    rm -rf "$OUT/classes"
+    mkdir -p "$OUT/classes"
+    javac --release 17 -classpath "$ANDROID_JAR:$R/libs/json.jar" -encoding UTF-8 \
+      -Xlint:all,-deprecation,-serial,-rawtypes -d "$OUT/classes" @"$OUT/sources.txt"
+    echo "   full compile $(find "$OUT/classes" -name '*.class' | wc -l) classes"
+  else
+    # javac resolves dependencies from the existing class directory and emits only changed source
+    # units. This is the common save/build loop for platform-neutral Java logic.
+    CHANGED="$OUT/java-changed.txt"
+    awk 'NR==FNR { old[$3]=$1; next } old[$3] != $1 { print $3 }' "$SOURCE_MAP" "$NEW_SOURCE_MAP" > "$CHANGED"
+    if [ ! -s "$CHANGED" ]; then
+      echo "   javac source digest changed only for toolchain metadata"
+    else
+    javac --release 17 -classpath "$OUT/classes:$ANDROID_JAR:$R/libs/json.jar" -encoding UTF-8 \
+      -Xlint:all,-deprecation,-serial,-rawtypes -d "$OUT/classes" @"$CHANGED"
+    echo "   incremental compile $(wc -l < "$CHANGED") source units ($(find "$OUT/classes" -name '*.class' | wc -l) classes)"
+    fi
+  fi
+  mv -f "$NEW_SOURCE_MAP" "$SOURCE_MAP"
+  rm -f "$OUT"/.java-source-*
+  : > "$STAMP"
+else
+  echo "   javac cache hit ($(find "$OUT/classes" -name '*.class' | wc -l) classes)"
+  mv -f "$NEW_SOURCE_MAP" "$SOURCE_MAP"
+fi
 ANDROID_JAR=$ANDROID_JAR python3 "$R/scripts/api-check.py" "$OUT/classes"
 
 echo "== 2. d8 -> dex =="
-rm -rf $OUT/module-dex && mkdir -p $OUT/module-dex
-find $OUT/classes -name '*.class' > $OUT/module-classlist.txt
-java -cp $R8 com.android.tools.r8.D8 --release --min-api 26 \
-  --lib $ANDROID_JAR --output $OUT/module-dex @$OUT/module-classlist.txt
+find "$OUT/classes" -name '*.class' -print | sort > "$OUT/module-classlist.txt"
+DEX_INPUT=$(while IFS= read -r class; do sha256sum "$class"; done < "$OUT/module-classlist.txt" | sha256sum | awk '{print $1}')
+if [ ! -f "$OUT/module-dex/classes.dex" ] || [ ! -f "$OUT/.dex-input-$DEX_INPUT" ]; then
+  rm -rf "$OUT/module-dex" && mkdir -p "$OUT/module-dex"
+  java -cp "$R8" com.android.tools.r8.D8 --release --min-api 26 \
+    --lib "$ANDROID_JAR" --output "$OUT/module-dex" @"$OUT/module-classlist.txt"
+  rm -f "$OUT"/.dex-input-*
+  : > "$OUT/.dex-input-$DEX_INPUT"
+else
+  echo "   d8 cache hit"
+fi
 echo "   module dex: $(ls -la $OUT/module-dex/classes.dex | awk '{print $5}') bytes"
 
 echo "== 2c. libsatori.so（纯 JNI 层，无第三方依赖） =="
 # dex 内嵌进 .so 的 rodata：注入后进程已在应用沙箱里，读不了 /data/adb/modules 下的文件。
-cat > $OUT/dex_blob.S <<EOF
+cat > "$OUT/dex_blob.S" <<EOF
 	.section .rodata
 	.global satori_dex_start
 satori_dex_start:
@@ -55,11 +98,18 @@ satori_dex_start:
 	.global satori_dex_end
 satori_dex_end:
 EOF
-clang++ -c -o $OUT/dex_blob.o $OUT/dex_blob.S
-clang++ -shared -fPIC -std=c++20 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -nostdlib++ \
-  -I $R/native \
-  -o $OUT/libsatori.so $R/native/satori.cpp $OUT/dex_blob.o \
-  -Wl,--no-undefined,-z,relro,-z,now,-z,max-page-size=16384 -llog -ldl -lm
+NATIVE_INPUT=$(sha256sum "$R/native/satori.cpp" "$R/native/zygisk.hpp" "$OUT/module-dex/classes.dex" | sha256sum | awk '{print $1}')
+if [ ! -f "$OUT/libsatori.so" ] || [ ! -f "$OUT/.native-input-$NATIVE_INPUT" ]; then
+  clang++ -c -o "$OUT/dex_blob.o" "$OUT/dex_blob.S"
+  clang++ -shared -fPIC -std=c++20 -O2 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -nostdlib++ \
+    -I "$R/native" \
+    -o "$OUT/libsatori.so" "$R/native/satori.cpp" "$OUT/dex_blob.o" \
+    -Wl,--no-undefined,-z,relro,-z,now,-z,max-page-size=16384 -llog -ldl -lm
+  rm -f "$OUT"/.native-input-*
+  : > "$OUT/.native-input-$NATIVE_INPUT"
+else
+  echo "   native link cache hit"
+fi
 # 模块运行在 Android 宿主进程，不依赖 Termux 的库目录。
 patchelf --remove-rpath "$OUT/libsatori.so"
 python3 "$R/scripts/check-native.py" "$OUT/libsatori.so"
@@ -112,13 +162,13 @@ exit 0
 EOF
 chmod 0755 $MODULE/service.sh $MODULE/action.sh $MODULE/uninstall.sh $MODULE/ctl.sh
 
-rm -f $OUT/SatoriQQ-module.zip
+rm -f "$OUT/SatoriQQ-module.zip"
 # 刷机包要求 module.prop 在 zip 根目录（Magisk / KernelSU 都按根目录读）。
-( cd $MODULE && zip -qr $OUT/SatoriQQ-module.zip . )
+( cd "$MODULE" && zip -X -qr "$OUT/SatoriQQ-module.zip" . )
 echo "   module zip: $(ls -la $OUT/SatoriQQ-module.zip | awk '{print $5}') bytes"
 
 # 每次构建顺带在共享存储下载目录留一份当前版本并清理旧版本（发布时也会再刷一次），
 # 方便直接分享；不在 Android / 没存储权限时只提示，不让构建失败。
-"$R/scripts/share.sh" || true
+SATORI_QQ_ZIP="$OUT/SatoriQQ-module.zip" "$R/scripts/share.sh" || true
 echo "== DONE =="
 ls -la $OUT/SatoriQQ-module.zip

@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # 把已构建的模块包复制一份到共享存储下载目录，方便直接分享。
 #
-# 用法：scripts/share.sh          # 复制 build/SatoriQQ-module.zip
+# 用法：scripts/share.sh          # 复制 $SATORI_QQ_ZIP，默认 build/SatoriQQ-module.zip
 #       scripts/share.sh --quiet  # 只在失败时输出（release.sh 用）
 #
 # 目标目录依次尝试：$SATORI_QQ_SHARE_DIR、/sdcard/Download、~/storage/downloads。
@@ -9,7 +9,7 @@
 # 复制与清理都是「尽力而为」：不在 Android / 没给存储权限时只提示，不影响构建或发布。
 set -u
 R=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-ZIP=$R/build/SatoriQQ-module.zip
+ZIP=${SATORI_QQ_ZIP:-$R/build/SatoriQQ-module.zip}
 QUIET=0
 [ "${1:-}" = "--quiet" ] && QUIET=1
 say() { [ "$QUIET" = 1 ] || echo "$@"; }

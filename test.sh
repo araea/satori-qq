@@ -18,8 +18,11 @@ if [ -z "${ANDROID_JAR:-}" ]; then
   done
 fi
 JSON_JAR=$R/libs/json.jar
-OUT=${SATORI_QQ_OUT:-$R/build}
+VER_NAME=$(sed -n 's/^version=//p' "$R/module.prop")
+CACHE_ROOT=${SATORI_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/araea}
+OUT=${SATORI_QQ_OUT:-$CACHE_ROOT/satori-qq/$VER_NAME}
 CLASSES=$OUT/test-classes
+mkdir -p "$OUT"
 
 python3 "$R/tests/satori_contract.py"
 

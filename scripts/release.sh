@@ -24,15 +24,19 @@ done
 
 NAME=$(sed -n 's/^version=//p' module.prop)
 CODE=$(sed -n 's/^versionCode=//p' module.prop)
+CACHE_ROOT=${SATORI_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/araea}
+OUT=${SATORI_QQ_OUT:-$CACHE_ROOT/satori-qq/$NAME}
+ZIP="$OUT/SatoriQQ-module.zip"
+STAGE="$OUT/release"
 TAG="$CODE-$NAME"
 NOTES=${NOTES:-changelogs/CHANGELOG-$NAME.md}
 [ -f "$NOTES" ] || { echo "缺少更新说明：$NOTES" >&2; exit 1; }
-[ -f build/SatoriQQ-module.zip ] || { echo "缺少 build/SatoriQQ-module.zip，先跑 ./build.sh" >&2; exit 1; }
+[ -f "$ZIP" ] || { echo "缺少 $ZIP，先跑 ./build.sh" >&2; exit 1; }
 
-unzip -tq build/SatoriQQ-module.zip
-cmp -s module.prop <(unzip -p build/SatoriQQ-module.zip module.prop) \
+unzip -tq "$ZIP"
+cmp -s module.prop <(unzip -p "$ZIP" module.prop) \
   || { echo "模块包清单与 module.prop 不一致，重新 ./build.sh" >&2; exit 1; }
-entries=$(unzip -Z1 build/SatoriQQ-module.zip)
+entries=$(unzip -Z1 "$ZIP")
 grep -Fxq 'zygisk/arm64-v8a.so' <<< "$entries" && ! grep -Fxq 'zn_modules.txt' <<< "$entries" \
   || { echo '模块包须使用标准 Zygisk 应用模块布局，重新 ./build.sh' >&2; exit 1; }
 if [ "$DRY" = 0 ]; then
@@ -42,13 +46,14 @@ if [ "$DRY" = 0 ]; then
   [ "$TARGET" = "$REMOTE" ] || { echo '当前提交尚未推送到 origin/master' >&2; exit 1; }
 fi
 
-cp "$NOTES" build/CHANGELOG.md
+mkdir -p "$STAGE"
+cp "$NOTES" "$STAGE/CHANGELOG.md"
 python3 scripts/release-manifest.py --repo araea/satori-qq --tag "$TAG" --notes "$NOTES" \
-  --module build/SatoriQQ-module.zip --out build/update.json
+  --module "$ZIP" --out "$STAGE/update.json"
 
 if [ "$DRY" = 1 ]; then echo "dry-run：不创建 release（tag $TAG）"; exit 0; fi
-gh release create "$TAG" build/SatoriQQ-module.zip build/update.json build/CHANGELOG.md \
+gh release create "$TAG" "$ZIP" "$STAGE/update.json" "$STAGE/CHANGELOG.md" \
   --repo araea/satori-qq --target "$TARGET" --latest --title "知弦 $NAME" --notes-file "$NOTES"
 echo "已发布 $TAG"
 # 发布成功后顺手刷新共享存储下载目录里的副本并清理旧版本（best-effort，不影响已完成的发布）。
-scripts/share.sh || true
+SATORI_QQ_ZIP="$ZIP" scripts/share.sh || true

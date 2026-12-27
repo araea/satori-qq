@@ -86,7 +86,7 @@ flock -x 9
 ( cd "$STAGE" && sha256sum -c SHA256SUMS >/dev/null )
 chmod -R u+rwX,go+rX,go-w "$STAGE"
 chmod 755 "$STAGE"
-cleanup() { [ -n "${STAGE:-}" ] && rm -rf -- "$STAGE"; }
+cleanup() { if [ -n "${STAGE:-}" ]; then rm -rf -- "$STAGE"; fi; }
 trap cleanup EXIT
 if [ -e "$ROOT/$TAG" ]; then
   OLD=$(mktemp -d "$ROOT/.old-$TAG.XXXXXX")

@@ -42,7 +42,7 @@ function readProbe(r) {
     || (S.config.token != null && typeof S.config.token !== 'string')
     || (S.config.port != null && (!Number.isInteger(S.config.port) || S.config.port < 1024 || S.config.port > 65535)));
   if (S.configBad) S.config = null;
-  S.health = parseJson(fromB64(p.health));
+  S.health = healthSummary(parseJson(fromB64(p.health)));
   S.healthPort = Number(p.health_port) || 0;
   S.guard = parseJson(fromB64(p.guard));
   S.zygisk = p.zygisk || '';
@@ -56,6 +56,27 @@ const cfg = () => S.config || {};
 const port = () => (Number.isInteger(cfg().port) ? cfg().port : DEFAULT_PORT);
 const revision = () => Number(cfg().revision) || 0;
 const detail = () => (S.health && S.health.online_detail) || {};
+
+/** satori-link/v1 把平台诊断放进 platform_extension；缺省字段回退到顶层，兼容旧构建。 */
+function healthSummary(hz) {
+  if (!hz || typeof hz !== 'object' || Array.isArray(hz)) return null;
+  const ext = hz.platform_extension;
+  if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
+    for (const key of Object.keys(ext)) {
+      if (hz[key] === undefined) hz[key] = ext[key];
+    }
+  }
+  return hz;
+}
+
+/** 内核会话现场：0.66 起移到 platform_extension.session_diag，旧快照的 session 是字符串。 */
+function kernelSession(hz) {
+  if (!hz) return '';
+  if (typeof hz.session_diag === 'string' && hz.session_diag) return hz.session_diag;
+  const ext = hz.platform_extension;
+  if (ext && typeof ext.session_diag === 'string' && ext.session_diag) return ext.session_diag;
+  return typeof hz.session === 'string' ? hz.session : '';
+}
 function qqBuild() {
   const hz = S.health || {}, d = S.d || {};
   const name = hz.qq_version || d.qqVersion || '';
@@ -135,7 +156,10 @@ function state() {
     const reason = detail().reason || '';
     if (['session-missing', 'msg-service-missing', 'listener-missing'].includes(reason)) return 'bridge-wait';
     if (reason === 'account-unknown') return 'identifying';
-    if (!reason && hz.session && !String(hz.session).startsWith('ready')) return 'bridge-wait';
+    if (!reason) {
+      const diag = kernelSession(hz), info = detail();
+      if (diag ? !diag.startsWith('ready') : (info.session === false || info.listener === false)) return 'bridge-wait';
+    }
     return 'logged-out';
   }
   return 'ready';
@@ -331,16 +355,35 @@ const REASON_LABEL = {
   initial: '等待首次检测（initial）',
 };
 
-function sessionValue(hz) {
-  const s = String((hz && hz.session) || '');
-  if (!s) return '—';
-  if (s.startsWith('ready/')) return `已就绪（${s.slice(6)}）`;
-  if (s.startsWith('session-no-listener')) {
-    const rest = s.slice('session-no-listener'.length).replace(/^[/ ]/, '');
-    return `会话已取得，监听未挂上${rest ? `（${rest}）` : ''}`;
+function sessionInfo(hz) {
+  if (!hz) return { value: '—', tone: 'neutral', detail: '' };
+  const raw = kernelSession(hz);
+  if (raw) {
+    // 形如 ready/CppProxy [ok/getWrapperSession]；方括号后的现场放进详情行，首屏只留结论。
+    const cut = raw.indexOf(' [');
+    const head = cut >= 0 ? raw.slice(0, cut) : raw;
+    const detail = cut >= 0 ? raw.slice(cut + 1).trim() : '';
+    if (head === 'ready' || head.startsWith('ready/')) {
+      const cls = head.slice(6);
+      return { value: '已就绪' + (cls ? `（${cls}）` : ''), tone: 'ok', detail };
+    }
+    if (head === 'session-no-listener' || head.startsWith('session-no-listener/')) {
+      const cls = head.slice('session-no-listener'.length).replace(/^\//, '');
+      return { value: '会话已取得，监听未挂上' + (cls ? `（${cls}）` : ''), tone: 'warn', detail };
+    }
+    if (head === 'no-session' || head.startsWith('no-session/')) {
+      const rest = head.slice('no-session'.length).replace(/^\//, '');
+      return { value: '未取得' + (rest ? `（${rest}）` : ''), tone: 'error', detail };
+    }
+    return { value: raw, tone: 'error', detail: '' };
   }
-  if (s.startsWith('no-session')) return `未取得 ${s.replace(/^no-session\s*/, '')}`;
-  return s;
+  const info = detail();
+  if (info.session === true) {
+    const listener = info.listener !== false;
+    return { value: listener ? '已就绪' : '会话已取得，监听未挂上', tone: listener ? 'ok' : 'warn', detail: '' };
+  }
+  if (info.session === false) return { value: '未取得', tone: 'error', detail: '' };
+  return { value: '—', tone: 'neutral', detail: '' };
 }
 
 function noticeInfo(hz) {
@@ -370,7 +413,7 @@ function diagnosticRows(shared = false) {
   if (dd && dd.updateVersion) module = `${dd.updateVersion} · 待重启手机`;
   let running = !dd ? '未知' : !dd.enabled ? '已关闭' : '未连接', notice, wake = '—', failures = '—', sessionErrors = '—';
   let noticeTone = 'neutral', wakeTone = 'neutral', failTone = 'neutral', serrTone = 'neutral';
-  let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral';
+  let online = '—', onlineTone = 'neutral', session = '—', sessionTone = 'neutral', sessionDetail = '';
   let zygisk = '—', zygiskTone = 'neutral';
   let loader = (hz && hz.loader) ? String(hz.loader) : '—', loaderTone = 'neutral';
   if (hz && hz.loader) loaderTone = String(hz.loader).startsWith('app=') ? 'ok' : String(hz.loader).startsWith('no-app') ? 'warn' : 'neutral';
@@ -416,8 +459,8 @@ function diagnosticRows(shared = false) {
     online = hz.online ? (REASON_LABEL[reason] || '正常') : (REASON_LABEL[reason] || '未登录');
     if (od.reason === 'listener-missing' && od.listener_error) online += ` · ${String(od.listener_error).slice(0, 80)}`;
     onlineTone = hz.online ? 'ok' : ['account-unknown', 'login-screen', 'runtime-logout'].includes(reason) ? 'warn' : 'error';
-    session = sessionValue(hz);
-    sessionTone = session.startsWith('已就绪') ? 'ok' : session.startsWith('会话已取得') ? 'warn' : session === '—' ? 'neutral' : 'error';
+    const sinfo = sessionInfo(hz);
+    session = sinfo.value; sessionTone = sinfo.tone; sessionDetail = sinfo.detail;
   }
   const g = S.guard;
   const keeper = !g ? '不可用' : `${g.mode === 'ARMED' ? '保活中' : '已暂停'} · 1 小时内重启 ${g.restarts_1h || 0} 次${g.mode === 'ARMED' && !g.running ? ' · 看守未运行' : ''}`;
@@ -432,11 +475,14 @@ function diagnosticRows(shared = false) {
   const switchTone = !dd ? 'neutral' : dd.enabled ? 'ok' : 'neutral';
   // 分享时舍去宿主异常、路径和日志等不可控文本。屏幕仍保留本机排障细节。
   if (shared) {
-    stageText = /^(boot|started|running|disabled|start-error|bootstrap-error|failed|config-invalid|not-listening|listen-error)$/.test(si.step.split(':')[0])
-      ? si.step.split(':')[0] : '—';
+    // running online=1、listen-error:... 等后续现场只留阶段名，不带细节。
+    const stageName = si.step.split(/[:\s]/)[0];
+    stageText = /^(boot|started|running|disabled|start-error|bootstrap-error|failed|config-invalid|not-listening|listen-error)$/.test(stageName)
+      ? stageName : '—';
     loader = { ok: '已加载', warn: '未就绪' }[loaderTone] || '—';
     online = REASON_LABEL[detail().reason] || (hz ? hz.online ? '正常' : '未登录' : '—');
     session = { ok: '已就绪', warn: '等待监听', error: '未取得' }[sessionTone] || '—';
+    sessionDetail = '';
   }
   const rows = [
     { label: '模块开关', value: !dd ? '未知' : dd.enabled ? '开启' : '已关闭', tone: switchTone },
@@ -446,7 +492,7 @@ function diagnosticRows(shared = false) {
     { label: '内核接口', ...compatRow(hz && hz.compat, shared) },
     { label: '系统版本', value: android, tone: (hz && hz.android) ? 'ok' : 'neutral' },
     { label: '在线判定', value: online, tone: onlineTone },
-    { label: '内核会话', value: session, tone: sessionTone },
+    { label: '内核会话', value: session, tone: sessionTone, detail: sessionDetail || undefined },
     { label: '启动阶段', value: stageText, tone: stageTone },
     { label: 'Zygisk 加载', value: zygisk, tone: zygiskTone },
     { label: '类加载器', value: loader, tone: loaderTone },

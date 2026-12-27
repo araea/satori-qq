@@ -17,8 +17,10 @@ const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.string
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const health = {
   version, connections: 2, online: true, listening: true, self_id: '123456789',
-  online_since_epoch_ms: Date.now() - 8192000, session: 'ready/NT', notice: 'posted=yes',
-  wakelock: 'cpu=held/wifi=held', config_status: 'module', config_revision: 5,
+  online_since_epoch_ms: Date.now() - 8192000,
+  session: { id: 'qq-session-01', epoch: 7, sequence: 42 },
+  platform_extension: { session_diag: 'ready/NT [ok/getWrapperSession]' },
+  notice: 'posted=yes', wakelock: 'cpu=held/wifi=held', config_status: 'module', config_revision: 5,
   android: '11 (API 30)', compat: { ok: true, passed: 383, total: 383, missing: 0 }, online_detail: { reason: 'ready' },
   qq_upgrade: { from: '9.5.0', from_code: 17430, to: '9.5.5', to_code: 17558 },
 };
@@ -285,6 +287,34 @@ async function run(page, url) {
     assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.0 → 9.5.5（17558）']);
     assert.deepEqual(await row('内核接口'), ['ok', '383 / 383 通过']);
     assert.equal(await read('.filter:last-child'), '需关注 0');
+    assert.deepEqual(await row('内核会话'), ['ok', '已就绪（NT）', '[ok/getWrapperSession]']);
+    assert.ok(!(await page.$$eval('.diag-row', rows => rows.map(r => r.textContent))).some(t => t.includes('[object Object]')));
+    await click('.diagnostics .btn.tonal');
+    assert.ok(await page.evaluate(id => copied.includes('内核会话：已就绪') && copied.includes('启动阶段：running')
+      && !copied.includes('[object Object]') && !copied.includes(id) && !copied.includes('[ok/getWrapperSession]'), 'qq-session-01'));
+    const probeHealth = hz => refresh({ ...original, health: b64(hz) });
+    await probeHealth({ ...health, platform_extension: { session_diag: 'session-no-listener/NT [ok/getWrapperSession] err=private-' + token } });
+    assert.deepEqual(await row('内核会话'), ['warn', '会话已取得，监听未挂上（NT）', '[ok/getWrapperSession] err=private-' + token]);
+    assert.equal(await read('.filter:last-child'), '需关注 1');
+    await click('.diagnostics .btn.tonal');
+    assert.ok(await page.evaluate(t => copied.includes('内核会话：等待监听') && !copied.includes(t)
+      && !copied.includes('[object Object]'), token));
+    await probeHealth({ ...health, platform_extension: { session_diag: 'no-session [no-session]' } });
+    assert.deepEqual(await row('内核会话'), ['error', '未取得', '[no-session]']);
+    await click('.diagnostics .btn.tonal');
+    assert.ok(await page.evaluate(() => copied.includes('内核会话：未取得')));
+    await probeHealth({ ...health, session: 'ready/NT [legacy/probe]', platform_extension: undefined });
+    assert.deepEqual(await row('内核会话'), ['ok', '已就绪（NT）', '[legacy/probe]']);
+    await probeHealth({ ...health, session: { id: 'secret-session', epoch: 9, sequence: 10 },
+      platform_extension: undefined, online: false, online_detail: { reason: '', session: true, listener: false } });
+    assert.deepEqual(await row('内核会话'), ['warn', '会话已取得，监听未挂上']);
+    await go('overview');
+    assert.match(await read('.hero h2'), /内核通道未就绪/);
+    await probeHealth({ ...health, session: { id: 'secret-session', epoch: 9, sequence: 10 },
+      platform_extension: undefined, online: false, online_detail: { reason: '', session: true, listener: true } });
+    assert.match(await read('.hero h2'), /等待登录/);
+    await refresh(original);
+    await go('diagnostics');
     await probe({ qq_version: '9.5.0', qq_version_code: 17430 });
     assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.0（17430）']);
     await probe({ qq_version: '9.5.5', qq_version_code: 17559 });
@@ -362,6 +392,7 @@ async function run(page, url) {
   await click('.diagnostics .btn.tonal');
   const ready = await page.evaluate(() => copied);
   assert.ok(!ready.includes(token) && !/林间月|wx_demo|123456789/.test(ready));
+  assert.ok(!ready.includes('[object Object]'));
   await go('overview');
   await refresh(wx ? { ...original, conf: '!!' } : { ...original, config: b64('[]') });
   assert.match(await read('.hero h2'), /无效/);

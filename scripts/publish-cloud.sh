@@ -35,7 +35,7 @@ cmp -s module.prop <(unzip -p "$ZIP" module.prop) \
 
 # 签名私钥必须与 WebUI 内置公钥配对，避免发布出无法验签的清单。
 pub=$(openssl pkey -in "$KEY" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')
-embedded=$(sed -n "s/^const UPDATE_KEY = '\\(.*\\)';$/\\1/p" webroot-src/ui.js)
+embedded=$(sed -n "s/^[[:space:]]*const UPDATE_KEY = '\\(.*\\)';$/\\1/p" webroot-src/ui.js)
 [ -n "$embedded" ] && [ "$pub" = "$embedded" ] \
   || { echo '签名私钥与 webroot-src/ui.js 内置公钥不匹配，拒绝发布' >&2; exit 1; }
 

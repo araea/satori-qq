@@ -13,3 +13,31 @@
 消息检索默认走 QQ 本地全文索引（`internal/message_search`），覆盖整段聊天历史，支持 `next` 翻页与全库/单会话两种范围。
 
 群身份头衔：`internal/title_list` 读目录与角色，`internal/title_wear` 给自己佩戴身份头衔，或由群主写一枚「群主 / 管理员」专属头衔。
+
+## 接入
+
+Koishi 用 `adapter-satori` 连接：
+
+```yaml
+plugins:
+  server:
+    port: 5140
+    selfUrl: 'http://127.0.0.1:5140'
+  assets-local: {}
+  adapter-satori:
+    endpoint: 'http://127.0.0.1:3001'
+    token: ''
+```
+
+`selfUrl` 与 `server.port` 必须一致。配置令牌后，客户端要使用相同的值。HTTP 请求带 `Authorization: Bearer <token>`：缺失令牌返回 401，令牌不对返回 403；非 2xx 响应统一为 `{"code": "...", "message": "..."}`，QQ 没有对应能力的方法返回 404。
+
+后台看守状态：`sh /data/adb/satori-qq/qqguard.sh status --json`，`running` 表示看守运行，`online` 表示本次探测到的 QQ 登录状态。排查时点管理页「复制报告」带走不含令牌与账号的诊断。
+
+## 限制
+
+- QQ 会检查运行环境。检测到注入框架或 hook 引擎时可能触发登录风控、掉线或反复验证。知弦用 Zygisk 注入，不含 ART hook 引擎。
+- 发送与群管理靠反射调用混淆过的类，QQ 升级后可能失配，接收不受影响。升级后模块会在 `/healthz` 的 `qq_upgrade` 里报出断在哪，核对办法见 [SATORI_SUPPORT.md](SATORI_SUPPORT.md#qq-升级后怎么核对)。
+- QQ 被系统冻结或结束时服务断开。知弦带进程内保活，root 侧另有看守 `qqguard`。保持在线会增加耗电。
+- 媒体最多等 45 秒确认，文字 20 秒。超时返回 `send outcome unknown`，原消息可能稍后送达，不要盲目重发。
+- 资源链接（收到的媒体与 `upload.create` 的结果，形如 `internal:red/{uin}/_tmp/{id}`）经 `/v1/proxy` 回读。该路由只监听本机、不带鉴权，不要公开转发。
+- 写操作没有开关；成功表示已交给 QQ 派发，不代表投递确认。落盘只在 `files/.svc`。

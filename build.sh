@@ -114,6 +114,13 @@ fi
 patchelf --remove-rpath "$OUT/libsatori.so"
 python3 "$R/scripts/check-native.py" "$OUT/libsatori.so"
 
+echo "== 2d. 管理页静态文件 =="
+if [ -x "$R/scripts/build-webui.sh" ] && command -v esbuild >/dev/null 2>&1; then
+  "$R/scripts/build-webui.sh"
+else
+  echo "   esbuild 不可用，沿用现有 webroot/"
+fi
+
 echo "== 3. 模块包 =="
 rm -rf $MODULE && mkdir -p $MODULE/zygisk
 cp $OUT/libsatori.so $MODULE/zygisk/arm64-v8a.so

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN" data-module="satori_qq">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f2f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0d13" media="(prefers-color-scheme: dark)">
+  <title>知弦</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Crect x='18' y='18' width='72' height='72' rx='22' fill='%236750A4'/%3E%3Cpath fill='none' stroke='white' stroke-width='12.39' stroke-linecap='round' stroke-linejoin='round' d='M73.57 37.96C70.01 34.22 63.7 32.47 57.67 33.56C51.65 34.64 47.14 38.33 46.33 42.86C45.52 47.38 48.56 51.8 54 54C59.44 56.2 62.48 60.62 61.67 65.14C60.86 69.67 56.35 73.36 50.33 74.44C44.3 75.53 37.99 73.78 34.43 70.04'/%3E%3C/svg%3E">
+  <!-- 管理器提供的窗口安全区（--window-inset-top / --window-inset-bottom）。 -->
+  <link rel="stylesheet" href="/internal/insets.css">
+  <script>
+    // 首帧前解析主题（自动 / 浅色 / 深色），避免 WebView 白闪。
+    (function () {
+      var t = 'auto';
+      try { t = localStorage.getItem('satori_qq.theme') || 'auto'; } catch (e) {}
+      var dark = t === 'dark' || (t !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    })();
+  </script>
+  <style>
+    /* 知弦「弦仪」主题令牌：紫罗兰主色 + 暖杏信号色；浅 / 深两套语义色。布局与组件在 ui.css。 */
+    :root {
+      --brand: #5540a1; --brand-grad: linear-gradient(90deg, #5540a1 0%, #7a63cf 62%, #e7a35c 100%);
+      --primary: #6750A4; --on-primary: #FFFFFF; --primary-container: #EADDFF; --on-primary-container: #21005D;
+      --error: #B3261E; --on-error: #FFFFFF; --error-container: #F9DEDC; --on-error-container: #410E0B;
+      --success: #1F6B3B; --success-container: #B8F0BF; --on-success-container: #00210E;
+      --warning: #7A5900; --warning-container: #FFDF9E; --on-warning-container: #261A00;
+      --s0: #f3f2f8; --s1: #ffffff; --s2: #f2f0f7; --s3: #ebe8f2; --on-surface: #1b1a20; --on-surface-variant: #4b4854; --ink-3: #65616f;
+      --outline: #797580; --outline-variant: #cbc6d3;
+      --inverse-surface: #302e36; --inverse-on-surface: #f3eff7;
+      --scrim: rgb(0 0 0 / .32);
+      --panel: var(--s1); --line-soft: var(--s3); --line: var(--outline-variant);
+      --wave-1: #6b55c0; --wave-2: #d68b45;
+      --focus-ring: rgba(103, 80, 164, .22);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --brand: #bfaeff; --brand-grad: linear-gradient(90deg, #9d89f2 0%, #c2b3ff 62%, #f0b278 100%);
+      --primary: #D0BCFF; --on-primary: #381E72; --primary-container: #4F378B; --on-primary-container: #EADDFF;
+      --error: #F2B8B5; --on-error: #601410; --error-container: #8C1D18; --on-error-container: #F9DEDC;
+      --success: #8ed6a0; --success-container: #1c4a2c; --on-success-container: #b8f0bf;
+      --warning: #eec24f; --warning-container: #5a4400; --on-warning-container: #ffe09c;
+      --s0: #0e0d13; --s1: #17161c; --s2: #1d1c23; --s3: #25232c; --on-surface: #e8e4ee; --on-surface-variant: #c6c1d0; --ink-3: #a09cae;
+      --outline: #918d9c; --outline-variant: #45424f;
+      --inverse-surface: #e8e4ee; --inverse-on-surface: #302e36;
+      --scrim: rgb(0 0 0 / .55);
+      --wave-1: #a593ff; --wave-2: #f0b278;
+      --focus-ring: rgba(208, 188, 255, .28);
+    }
+  </style>
+  <link rel="stylesheet" href="ui.css">
+  <script>
+    // APatch 把同一套接口挂在 window.apatch 上。
+    if (window.apatch && !window.ksu) window.ksu = window.apatch;
+  </script>
+  <script src="ui.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <template id="signal">
+    <svg class="signal" viewBox="0 0 200 104" aria-hidden="true">
+      <g fill="none" stroke-linecap="round">
+        <path class="w1" stroke-width="2" stroke-dasharray="3 7" d="M8 72c20-2 26-34 46-30 18 4-12 42-20 24-4-12 30 6 46-16 12-16 28-22 46-14 14 6 26 2 38-12"/>
+        <path class="w2" stroke-width="1.6" d="M2 88c24-2 38-18 58-16 20 2 26 14 46 6 18-8 26-22 46-18 16 3 22 10 42 4"/>
+        <circle class="ring" cx="176" cy="18" r="7" stroke-width="1.6"/>
+        <circle class="d1" cx="176" cy="18" r="2.4" stroke="none"/>
+        <circle class="d2" cx="34" cy="20" r="2" stroke="none"/>
+      </g>
+    </svg>
+  </template>
+  <p class="startup" role="status">正在打开管理页…</p>
+  <script>
+    // 老系统的 WebView 过旧或管理器未加载模块脚本时，给出可执行的恢复建议。
+    setTimeout(function () {
+      var el = document.querySelector('.startup');
+      if (el) el.textContent = '未能加载管理页。请更新 Android 系统 WebView，并从模块管理器重新打开。';
+    }, 5000);
+  </script>
+</body>
+</html>

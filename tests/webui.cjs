@@ -35,12 +35,12 @@ function sample() {
   if (wx) return {
     ...base, conf: b64('port=' + port + '\ntoken=' + token + '\n'), wechat_version: '8.0.81', wechat_version_code: 3240,
     android_version: 11, android_sdk: 30, guard: 'ARMED', guard_running: 1, guard_watch: 1, auth: 1, http: 200,
-    meta: b64({ logins: [{ status: 1, user: { id: 'wx_demo', nick: '林间月' }, features: Array(37).fill('a') }] }),
-    status: b64(status),
+    meta: JSON.stringify({ logins: [{ status: 1, user: { id: 'wx_demo', nick: '林间月' }, features: Array(37).fill('a') }] }),
+    status: JSON.stringify(status),
   };
   return {
-    ...base, qq_version: '9.5.5', qq_version_code: 17558, guard: b64({ mode: 'ARMED', running: true }),
-    config: b64(config), health_port: port, stage: b64('pid=2026\nstep=running'), health: b64(health),
+    ...base, qq_version: '9.5.5', qq_version_code: 17558, guard: JSON.stringify({ mode: 'ARMED', running: true }),
+    config: b64(config), health_port: port, stage: 'pid=2026 step=running', health: JSON.stringify(health),
   };
 }
 
@@ -178,7 +178,10 @@ async function run(page, url) {
   await viewport(360, 800);
   await page.goto(url);
   await page.waitForSelector('.hero.success');
+  // 诊断页在第一次打开时才建 DOM（首屏懒构建）。
+  await go('diagnostics');
   assert.equal(await page.$$eval('.diag-row', rows => rows.length), wx ? 18 : 17);
+  await go('overview');
   const result = await page.evaluate(async () => {
     const initial = calls.length;
     const fire = () => document.dispatchEvent(new Event('visibilitychange'));
@@ -258,6 +261,16 @@ async function run(page, url) {
   await page.keyboard.press('Escape');
   await page.waitForSelector('dialog', { hidden: true });
   assert.ok(await page.evaluate(() => !calls.includes('guard')));
+  // 外观主题切换、导航胶囊与诊断分组
+  await click('.seg-btn[data-value="dark"]');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+  await click('.seg-btn[data-value="light"]');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+  await click('.seg-btn[data-value="auto"]');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme),
+    await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  assert.equal(await page.evaluate(() => document.querySelector('nav').classList.contains('has-pill')), true);
+  assert.equal(await page.$$eval('.diag-group', g => g.length), 3);
   console.log('复制、校验、草稿、并发保存、冲突与取消通过');
 
   const next = wx ? 'v9.0.0' : '9.0.0';
@@ -281,7 +294,7 @@ async function run(page, url) {
       const r = rows.find(x => x.firstChild.textContent === label);
       return [r.dataset.tone, ...Array.from(r.querySelectorAll('dd'), e => e.textContent)];
     }, label);
-    const probe = changes => refresh({ ...original, health: b64({ ...health, ...changes }) });
+    const probe = changes => refresh({ ...original, health: JSON.stringify({ ...health, ...changes }) });
     await refresh(original);
     await go('diagnostics');
     assert.deepEqual(await row('QQ 版本'), ['ok', '9.5.0 → 9.5.5（17558）']);
@@ -292,7 +305,7 @@ async function run(page, url) {
     await click('.diagnostics .btn.tonal');
     assert.ok(await page.evaluate(id => copied.includes('内核会话：已就绪') && copied.includes('启动阶段：running')
       && !copied.includes('[object Object]') && !copied.includes(id) && !copied.includes('[ok/getWrapperSession]'), 'qq-session-01'));
-    const probeHealth = hz => refresh({ ...original, health: b64(hz) });
+    const probeHealth = hz => refresh({ ...original, health: JSON.stringify(hz) });
     await probeHealth({ ...health, platform_extension: { session_diag: 'session-no-listener/NT [ok/getWrapperSession] err=private-' + token } });
     assert.deepEqual(await row('内核会话'), ['warn', '会话已取得，监听未挂上（NT）', '[ok/getWrapperSession] err=private-' + token]);
     assert.equal(await read('.filter:last-child'), '需关注 1');
@@ -343,7 +356,7 @@ async function run(page, url) {
     await click('.diagnostics .btn.tonal');
     assert.ok(await page.evaluate(() => copied.includes('IKernelGroupService.reqToJoinGroup')));
     await click('.filter:first-child');
-    await refresh({ ...original, update: 1, update_version: version, health: b64({ ...health, version: '0.62.5' }) });
+    await refresh({ ...original, update: 1, update_version: version, health: JSON.stringify({ ...health, version: '0.62.5' }) });
     assert.deepEqual(await row('内核接口'), ['ok', '383 / 383 通过']);
     assert.equal(await read('.bar .version'), 'v0.62.5');
     assert.equal(await read('.filter:last-child'), '需关注 1');
@@ -354,7 +367,7 @@ async function run(page, url) {
     assert.ok(!(await read('.hero')).includes('尚未验证'));
     await probe({ ...waiting, qq_version_code: 17559 });
     assert.match(await read('.hero'), /17559.*尚未验证/);
-    await refresh({ ...original, update: 1, update_version: version, health: b64({ ...health, ...waiting }) });
+    await refresh({ ...original, update: 1, update_version: version, health: JSON.stringify({ ...health, ...waiting }) });
     assert.match(await read('.hero'), /重启手机/);
     assert.ok(!(await read('.hero')).includes('重新启动 QQ'));
     console.log('QQ 构建、自检缺项、同名升级、待重启与报告脱敏通过');
@@ -376,13 +389,13 @@ async function run(page, url) {
   assert.match(await read('.hero h2'), /冻结/);
   await refresh({ ...original, enabled: 0, http: 0, health: '' });
   assert.equal(await read('.hero h2'), '已关闭');
-  await refresh(wx ? { ...original, meta: '' } : { ...original, health: b64({ ...health, online: false, online_detail: { reason: 'account-unknown' } }) });
+  await refresh(wx ? { ...original, meta: '' } : { ...original, health: JSON.stringify({ ...health, online: false, online_detail: { reason: 'account-unknown' } }) });
   assert.match(await read('.hero h2'), /账号状态未知|正在识别账号/);
-  await refresh(wx ? { ...original, status: b64({ ...status, keepalive: { enabled: true, notify: 'disabled' } }) }
-    : { ...original, health: b64({ ...health, notice: 'disabled/channel' }) });
+  await refresh(wx ? { ...original, status: JSON.stringify({ ...status, keepalive: { enabled: true, notify: 'disabled' } }) }
+    : { ...original, health: JSON.stringify({ ...health, notice: 'disabled/channel' }) });
   assert.equal(await page.$eval('.alert-card', el => el.hidden), false);
-  await refresh(wx ? { ...original, status: b64({ ...status, send: { state: 'incompatible', detail: 'private-' + token } }) }
-    : { ...original, health: b64({ ...health, online: false, online_detail: { reason: 'listener-missing', listener_error: token } }) });
+  await refresh(wx ? { ...original, status: JSON.stringify({ ...status, send: { state: 'incompatible', detail: 'private-' + token } }) }
+    : { ...original, health: JSON.stringify({ ...health, online: false, online_detail: { reason: 'listener-missing', listener_error: token } }) });
   await go('diagnostics');
   await click('.diagnostics .btn.tonal');
   assert.ok(await page.evaluate(t => !copied.includes(t), token));

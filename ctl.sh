@@ -35,6 +35,9 @@ G=/data/adb/satori-qq
 CONF=$M/config.json
 
 b64() { base64 -w 0 2>/dev/null || base64; }
+# here-string 版本：只启动一个 base64 进程（管道写法还要多一个子 shell）。末尾换行也在编码内，
+# 调用方都是 JSON / 行正则解析，不受影响。
+b64s() { base64 -w 0 <<< "$1" 2>/dev/null || base64 <<< "$1"; }
 prop() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
 
 guard() {
@@ -44,76 +47,192 @@ guard() {
     return 127
 }
 
+# 看守状态：直接读 /data/adb/satori-qq 下的状态文件，输出与 `qqguard.sh status --json` 相同的字段。
+# 每次 probe 启动 qqguard.sh 要 200~280ms（解析脚本 + 十几个 fork），这里全是 shell 内建，约几毫秒。
+guard_json() {
+    local k v gm=PAUSED greason= gsince=0 gconsec=0 glr=0 glo=0
+    if [ -r "$G/guard.state" ]; then
+        while IFS='=' read -r k v; do
+            case $k in
+                MODE) [ -n "$v" ] && gm=$v ;;
+                REASON) greason=$v ;;
+                SINCE) gsince=$v ;;
+                CONSEC_FAIL) gconsec=$v ;;
+                LAST_RESTART) glr=$v ;;
+                LAST_ONLINE) glo=$v ;;
+            esac
+        done < "$G/guard.state"
+    fi
+    case $gsince in ''|*[!0-9]*) gsince=0 ;; esac
+    case $gconsec in ''|*[!0-9]*) gconsec=0 ;; esac
+    case $glr in ''|*[!0-9]*) glr=0 ;; esac
+    case $glo in ''|*[!0-9]*) glo=0 ;; esac
+    # watchdog：/proc/<pid>/cmdline = sh \0 …/qqguard.sh \0 run \0
+    local grunning=false gpid=0 c1= p1= a1=
+    if [ -r "$G/guard.pid" ] && read -r gpid < "$G/guard.pid"; then
+        case $gpid in ''|*[!0-9]*) gpid=0 ;; esac
+        if [ "$gpid" -gt 1 ]; then
+            { IFS= read -r -d '' c1 && IFS= read -r -d '' p1 && IFS= read -r -d '' a1; } 2>/dev/null < "/proc/$gpid/cmdline"
+            if [ "${c1##*/}" = sh ] && [ "$a1" = run ]; then
+                case $p1 in *qqguard.sh) grunning=true ;; esac
+            fi
+        fi
+    fi
+    local gr=0 ts _
+    if [ -r "$G/guard.restarts" ]; then
+        while read -r ts _; do
+            case $ts in ''|*[!0-9]*) continue ;; esac
+            [ "$ts" -gt $((now - 3600)) ] && gr=$((gr + 1))
+        done < "$G/guard.restarts"
+    fi
+    local gb=${QQGUARD_BACKOFF_BASE:-60} i=0
+    while [ "$i" -lt "$gconsec" ] && [ "$gb" -lt 900 ]; do gb=$((gb * 2)); i=$((i + 1)); done
+    [ "$gb" -gt 900 ] && gb=900
+    local qalive=false qfrozen=false
+    [ -n "$pid" ] && qalive=true
+    [ "$frozen" = 1 ] && qfrozen=true
+    greason=${greason//\"/}; greason=${greason//\\/}
+    printf '{"mode":"%s","version":2,"running":%s,"pid":%s,"since":%s,"reason":"%s","qq_alive":%s,"qq_pid":%s,"qq_frozen":%s,"online":false,"restarts_1h":%s,"consec_fail":%s,"backoff_s":%s,"last_restart":%s,"last_online":%s,"log":"%s"}' \
+        "$gm" "$grunning" "$gpid" "$gsince" "$greason" "$qalive" "${pid:-0}" "$qfrozen" "$gr" "$gconsec" "$gb" "$glr" "$glo" "$G/guard.log"
+}
+
 probe() {
-    [ -d "$M" ] && echo module=1
-    [ -f "$M/disable" ] && echo disabled=1
-    [ -f "$M/remove" ] && echo removing=1
-    { [ -d "$U" ] || [ -f "$M/update" ]; } && echo update=1
-    echo "version=$(prop version "$M/module.prop")"
-    echo "version_code=$(prop versionCode "$M/module.prop")"
-    if [ -f "$U/module.prop" ]; then
-        echo "update_version=$(prop version "$U/module.prop")"
-        echo "update_code=$(prop versionCode "$U/module.prop")"
+    now=$(date +%s)
+    local k v line t h hh hp hz= port= host= en= p zy= f z m dump kl g trim cg cv cc ct cache st
+    installed=0; pid=; frozen=0
+    version=; version_code=; update_version=; update_code=
+    if [ -d "$M" ]; then
+        echo module=1
+        [ -f "$M/disable" ] && echo disabled=1
+        [ -f "$M/remove" ] && echo removing=1
+        { [ -d "$U" ] || [ -f "$M/update" ]; } && echo update=1
+        if [ -r "$M/module.prop" ]; then
+            while IFS='=' read -r k v; do
+                case $k in version) version=$v ;; versionCode) version_code=$v ;; esac
+            done < "$M/module.prop"
+        fi
+        echo "version=$version"
+        echo "version_code=$version_code"
+        if [ -r "$U/module.prop" ]; then
+            while IFS='=' read -r k v; do
+                case $k in version) update_version=$v ;; versionCode) update_code=$v ;; esac
+            done < "$U/module.prop"
+            echo "update_version=$update_version"
+            echo "update_code=$update_code"
+        fi
     fi
     [ -f "$CONF" ] && echo "config=$(b64 < "$CONF")"
-    [ -f "$FLAG" ] && echo "enabled=$(cat "$FLAG")"
-    installed=0
-    if pm path "$PKG" >/dev/null 2>&1; then installed=1; echo installed=1; fi
-    pid=$(pidof "$PKG" | cut -d ' ' -f 1)
+    [ -f "$FLAG" ] && { read -r en < "$FLAG"; echo "enabled=$en"; }
+    # 有进程就说明已安装，省掉一次 pm path；没进程时才问包管理器。
+    p=$(pidof "$PKG" 2>/dev/null); pid=${p%% *}
+    if [ -n "$pid" ] || pm path "$PKG" >/dev/null 2>&1; then installed=1; echo installed=1; fi
     echo "pid=$pid"
+    frozen=0
     if [ -n "$pid" ]; then
-        cg=$(sed -n 's/^0:://p' /proc/$pid/cgroup 2>/dev/null)
-        if [ "$(sed -n 's/^frozen //p' /sys/fs/cgroup$cg/cgroup.events 2>/dev/null)" = 1 ] \
-            || grep -q freezer /proc/$pid/wchan 2>/dev/null; then echo frozen=1; fi
+        # cgroup v2：0::<path> 一行给出进程 cgroup；frozen 1 在 cgroup.events；冻结时 wchan 含 freezer。
+        cg=
+        if [ -r "/proc/$pid/cgroup" ]; then
+            while IFS= read -r line; do
+                case $line in 0::*) cg=${line#0::}; break ;; esac
+            done < "/proc/$pid/cgroup"
+        fi
+        if [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/cgroup.events" ]; then
+            while read -r k v; do
+                [ "$k" = frozen ] && { [ "$v" = 1 ] && frozen=1; break; }
+            done < "/sys/fs/cgroup$cg/cgroup.events"
+        fi
+        if [ "$frozen" = 0 ] && [ -r "/proc/$pid/wchan" ]; then
+            v=; read -r v < "/proc/$pid/wchan"
+            case $v in *freezer*) frozen=1 ;; esac
+        fi
     fi
+    [ "$frozen" = 1 ] && echo frozen=1
     # 服务的 /healthz 不要令牌。先问设置里的端口；改了端口还没重启 QQ 时，旧服务还在默认端口上。
-    hz=
-    port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF" 2>/dev/null | head -n 1)
-    host=$(sed -n 's/.*"host"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONF" 2>/dev/null | head -n 1)
+    if [ -r "$CONF" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in
+                *'"port"'*) t=${line#*\"port\"}; t=${t#*:}; t=${t#"${t%%[![:space:]]*}"}; port=${t%%[!0-9]*} ;;
+            esac
+            case $line in
+                *'"host"'*)
+                    t=${line#*\"host\"}; t=${t#*:}
+                    case $t in *\"*) t=${t#*\"}; host=${t%%\"*} ;; esac ;;
+            esac
+        done < "$CONF"
+    fi
     # 本机默认地址只探测一次。否则服务冻结时每轮会重复等待 3 秒。
     [ -n "$host" ] || host=127.0.0.1
-    for p in ${port:-3001} 3001; do
-        [ -n "$pid" ] || break
-        for hh in 127.0.0.1 "$host"; do
-            h=$(curl -s -m 3 --noproxy '*' "http://$hh:$p/healthz" 2>/dev/null)
-            case $h in
-                '{'*) echo "health_port=$p"; echo "health=$(printf '%s' "$h" | b64)"; hz=$h; break 2 ;;
-            esac
-            [ "$host" = 127.0.0.1 ] && break
+    if [ -n "$pid" ]; then
+        for hp in ${port:-3001} 3001; do
+            for hh in 127.0.0.1 "$host"; do
+                h=$(curl -s -m 3 --noproxy '*' "http://$hh:$hp/healthz" 2>/dev/null)
+                case $h in
+                    '{'*) echo "health_port=$hp"; echo "health=$h"; hz=$h; break 2 ;;
+                esac
+                [ "$host" = 127.0.0.1 ] && break
+            done
+            [ "$hp" = 3001 ] && break
         done
-        [ "$p" = 3001 ] && break
-    done
-    # 服务在线时版本号直接取 /healthz，少跑一次昂贵的 dumpsys package；没服务时才回退。
+    fi
+    # 服务在线时版本号直接取 /healthz；没服务时才回退 dumpsys（结果缓存 5 分钟，轮询不再每次执行）。
+    v=; c=
     if [ -n "$hz" ]; then
-        v=$(printf '%s' "$hz" | sed -n 's/.*"qq_version":"\([^"]*\)".*/\1/p')
-        c=$(printf '%s' "$hz" | sed -n 's/.*"qq_version_code":\([0-9][0-9]*\).*/\1/p')
-    else
-        v=; c=
+        case $hz in *'"qq_version":"'*) t=${hz#*\"qq_version\":\"}; v=${t%%\"*} ;; esac
+        case $hz in *'"qq_version_code":'*) t=${hz#*\"qq_version_code\":}; c=${t%%[!0-9]*} ;; esac
     fi
     if [ -z "$v" ] && [ "$installed" = 1 ]; then
-        dump=$(dumpsys package "$PKG" 2>/dev/null)
-        c=$(printf '%s\n' "$dump" | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -n 1)
-        v=$(printf '%s\n' "$dump" | sed -n 's/^ *versionName=//p' | head -n 1)
+        cv=; cc=; ct=0; cache="$G/pkg.cache"
+        [ -r "$cache" ] && IFS='|' read -r cv cc ct < "$cache" 2>/dev/null
+        case $ct in ''|*[!0-9]*) ct=0 ;; esac
+        if [ -z "$cv" ] || [ $((now - ct)) -ge 300 ]; then
+            dump=$(dumpsys package "$PKG" 2>/dev/null)
+            cv=; cc=
+            while IFS= read -r line; do
+                trim=${line#"${line%%[![:space:]]*}"}
+                case $trim in
+                    versionCode=*) [ -z "$cc" ] && { t=${trim#versionCode=}; cc=${t%%[!0-9]*}; } ;;
+                    versionName=*) [ -z "$cv" ] && cv=${trim#versionName=} ;;
+                esac
+                [ -n "$cv" ] && [ -n "$cc" ] && break
+            done <<EOF
+$dump
+EOF
+            if [ -n "$cv" ] && [ -n "$cc" ]; then
+                mkdir -p "$G" 2>/dev/null
+                printf '%s|%s|%s\n' "$cv" "$cc" "$now" > "$G/.pkg.cache.$$" 2>/dev/null &&
+                    mv -f "$G/.pkg.cache.$$" "$cache" 2>/dev/null || rm -f "$G/.pkg.cache.$$" 2>/dev/null
+            fi
+        fi
+        v=$cv; c=$cc
     fi
     [ -n "$v" ] && echo "qq_version=$v"
     [ -n "$c" ] && echo "qq_version_code=$c"
     # Zygisk Next 开机时把已加载模块写进 modules_info；模块名对不上就是根本没注入。
     for f in /data/adb/zygisksu/modules_info /data/adb/ksu/log/modules_info; do
-        [ -f "$f" ] || continue
-        if grep -q '^satori_qq ' "$f" 2>/dev/null; then echo zygisk=loaded; else echo zygisk=missing; fi
-        break
+        [ -r "$f" ] || continue
+        z=missing
+        while read -r m _; do
+            [ "$m" = "$ID" ] && { z=loaded; break; }
+        done < "$f"
+        zy=$z
+        [ "$zy" = loaded ] && break
     done
+    [ -n "$zy" ] && echo "zygisk=$zy"
     if [ -f "$M/zygisk/arm64-v8a.so" ]; then echo so=1; else echo so=0; fi
-    [ -f "$STATE_DIR/stage" ] && echo "stage=$(b64 < "$STATE_DIR/stage")"
+    if [ -r "$STATE_DIR/stage" ]; then
+        st=; read -r st < "$STATE_DIR/stage"
+        st=${st//$'\n'/|}
+        echo "stage=$st"
+    fi
     # 端口没有响应时抓一小段模块日志：注入失败 / 启动异常 / 端口绑定失败一眼可分。
     if [ -z "$hz" ] && command -v logcat >/dev/null 2>&1; then
         kl=$(logcat -d -s Q.Kernel:V 2>/dev/null | tail -n 24)
-        [ -n "$kl" ] && echo "kernel_log=$(printf '%s' "$kl" | b64)"
+        [ -n "$kl" ] && echo "kernel_log=$(b64s "$kl")"
     fi
-    # 看守的 online 字段只是重复探测；管理页已经拿了 /healthz，这里跳过第二次 curl。
-    g=$(QQGUARD_SKIP_HEALTHZ=1 guard status --json 2>/dev/null | grep '^{' | tail -n 1)
-    [ -n "$g" ] && echo "guard=$(printf '%s' "$g" | b64)"
-    echo "now=$(date +%s)"
+    # 看守状态直接从状态文件拼出；不再启动 qqguard.sh（每次省 200ms 以上）。
+    g=$(guard_json)
+    echo "guard=$g"
+    echo "now=$now"
 }
 
 # 痕迹自检：POST /v1/internal/stealth，原样打印 JSON。端口与令牌跟着 config.json 走。

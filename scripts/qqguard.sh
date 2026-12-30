@@ -794,5 +794,5 @@ main() {
     esac
 }
 
-# QQGUARD_LIB_ONLY=1 时只加载函数，不执行命令（tests/qqguard-test.sh 用）。
+# QQGUARD_LIB_ONLY=1 时只加载函数，不执行命令（仅加载函数，不执行命令）。
 [ "${QQGUARD_LIB_ONLY:-0}" = "1" ] || main "$@"

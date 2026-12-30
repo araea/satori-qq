@@ -4251,7 +4251,7 @@ public final class QQClient {
      * 群名：读内核 simple-info 的 `groupName`，空了退到 `remarkName`（本地备注名）。
      *
      * <p>2026-09-19 这里一度套了一层「名字为空就去要群详情」的兜底，追的是当时看到的空名字；
-     * 事后查明那个空名字是测试自己改坏的（见 `tests/ws-write-sweep.js` 的改名用例），不是内核
+     * 事后查明那个空名字是测试自己改坏的，不是内核
      * 缺数据，兜底本身也就没有存在的理由——三个内核接口、一百多行，全是给一个不存在的问题写的。
      */
     private String groupNameFromInfo(Object gi) {

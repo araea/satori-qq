@@ -2,7 +2,7 @@
 # 发布：核对版本 → 生成 update.json → 创建 GitHub release 并上传安装包。
 #
 # 用法：scripts/release.sh [--dry-run] [--notes FILE]
-#   先 ./build.sh；默认说明取 changelogs/CHANGELOG-<版本>.md。--dry-run 只生成并核对。
+#   先 ./build.sh；默认说明取 README.md。--dry-run 只生成并核对。
 #
 # 上传的三个文件：SatoriQQ-module.zip、update.json（模块管理页与 root 管理器的模块列表读它）、
 # CHANGELOG.md（模块列表的更新说明）。tag 为 <versionCode>-<versionName>，与历史一致。
@@ -28,7 +28,7 @@ OUT=${SATORI_QQ_OUT:-$CACHE_ROOT/satori-qq/$NAME}
 ZIP="$OUT/SatoriQQ-module.zip"
 STAGE="$OUT/release"
 TAG="$CODE-$NAME"
-NOTES=${NOTES:-changelogs/CHANGELOG-$NAME.md}
+NOTES=${NOTES:-README.md}
 [ -f "$NOTES" ] || { echo "缺少更新说明：$NOTES" >&2; exit 1; }
 [ -f "$ZIP" ] || { echo "缺少 $ZIP，先跑 ./build.sh" >&2; exit 1; }
 

@@ -16,7 +16,7 @@ import java.util.List;
  * 顺序拆开——其余段落合成一条先发，每个顺媒体各成一条；拆出来只剩引用那种空壳就不发
  * （发出去是一个只有引用的空气泡）。顺序不变，内容不丢。
  *
- * <p>纯逻辑，不碰 QQ 内核，用例见 {@code tests/BatchingTest.java}。
+ * <p>纯逻辑，不碰 QQ 内核。
  */
 public final class Batching {
     private Batching() {}

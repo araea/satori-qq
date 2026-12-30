@@ -6,9 +6,7 @@
 #
 # 上传的三个文件：SatoriQQ-module.zip、update.json（模块管理页与 root 管理器的模块列表读它）、
 # CHANGELOG.md（模块列表的更新说明）。tag 为 <versionCode>-<versionName>，与历史一致。
-# 发布成功后调用 scripts/publish-cloud.sh 同步阿里云更新镜像（SATORI_CLOUD_PUBLISH=0 可跳过），
-# 再调用 scripts/share.sh，把当前模块包复制到共享存储下载目录并清理旧版本
-#（可用 SATORI_QQ_SHARE_DIR 指定目标目录；失败只提示，不影响 GitHub 发布）。
+# 发布成功后调用 scripts/publish-cloud.sh 同步阿里云更新镜像（SATORI_CLOUD_PUBLISH=0 可跳过）。
 set -euo pipefail
 R=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$R"
@@ -61,5 +59,3 @@ if [ "${SATORI_CLOUD_PUBLISH:-1}" != 0 ]; then
   echo '== 同步阿里云更新镜像 =='
   scripts/publish-cloud.sh || echo '警告：阿里云镜像同步失败，可稍后重跑 scripts/publish-cloud.sh' >&2
 fi
-# 发布成功后顺手刷新共享存储下载目录里的副本并清理旧版本（best-effort，不影响已完成的发布）。
-SATORI_QQ_ZIP="$ZIP" scripts/share.sh || true

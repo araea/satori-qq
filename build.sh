@@ -174,8 +174,5 @@ rm -f "$OUT/SatoriQQ-module.zip"
 ( cd "$MODULE" && zip -X -qr "$OUT/SatoriQQ-module.zip" . )
 echo "   module zip: $(ls -la $OUT/SatoriQQ-module.zip | awk '{print $5}') bytes"
 
-# 每次构建顺带在共享存储下载目录留一份当前版本并清理旧版本（发布时也会再刷一次），
-# 方便直接分享；不在 Android / 没存储权限时只提示，不让构建失败。
-SATORI_QQ_ZIP="$OUT/SatoriQQ-module.zip" "$R/scripts/share.sh" || true
 echo "== DONE =="
 ls -la $OUT/SatoriQQ-module.zip

@@ -630,6 +630,9 @@ public final class Codec {
         if (content.isEmpty() && userId == 0) return null;
         String gname = group ? ob.optString("group_name", "") : "";
         ev.put("type", "message-created");
+        // 官方机器人标记来自 OneBot 侧（账号段或官方专属元素），必须随 Satori 事件透传，
+        // 否则宿主只能看到平台号段，新分配的官方机器人会被误当成普通用户。
+        if (ob.optBoolean("user_official", false)) ev.put("user_official", true);
         ev.put("channel", channel(group ? QQClient.CT_GROUP : QQClient.CT_C2C, peer, gname));
         if (group) ev.put("guild", guild(peer, gname));
         // user.name/nick describe the person (their QQ nickname) and are the same in every group;

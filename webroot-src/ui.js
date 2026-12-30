@@ -431,7 +431,7 @@ var Satori = (function () {
   var CHECK_FAIL_GAP = 30 * 60e3;
 
   // 只接受维护者在发布机上签过的原始清单。旧 WebView 没有 WebCrypto 时直接回到 GitHub。
-  const UPDATE_KEY = 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAk/8P/QaS2scPYY1vCd7Vs2Ntdg1PpA1oQXqJ2InVdtvvvqLUovwt9RktEDc+bvLWgpTBGB/rCi//XI7WXeA/uFfoE7rAtUehb9eyQs5rjCaTnvLoKQNqL6Zekuc/kTqhNrN40LNZk8we9e9PIWJGqAsY55YY56/N5js+TVtPzMgxcTtMj1jzWsZcbb+h5JTlVvMpEAxs450zkerkAwurYA10/J5E9jFA/PjDf9GGmDtI4fG0v+bto7Sf2XZCMuE2Mjcek5jacy2GboFpPKy/kMCVdO28FvIwes/+Vm8sBgpd+hJwEdNm+C68OoBTpCWyyUbrEP+zm9tlJyjU7rpd8GZDP78Z3tcB2N81d9rr/NtC9Zci87dNGI2RCw1JMEelrDriLqMswIODuXuWntaKXyrxk18HNyEj4R+fZnM75JPZfwLmJyUzbxJvI2Z32u7OmSH2fqS1knaquwT95EWqlr9oasDezU2ossnZugAp2f2lQhS1I/fKSrjDMIzklYOXAgMBAAE=';
+  const UPDATE_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnd4L6GKzeaCDlqze+A9oQ3BVOdd7CDSIyYcPiQNjdiuakiRP9bQ8Fc16kPHwfSrZFj5Ai2tzSbW0ySKHPnfZAgu6e7Z9WLjqT6pIpGjkRzSfpDYD/U/MrK7+z20Fzvh7VzAMvC+bFFwASBCzKucgUYFKCvSVVt3e4no1DuKyPEgOh+HLVXNNIc0d1MhCsq4s5Wva62HhsuwiKd7JNzWAQBndc4hCQfM88UfGAKMQOZGMicr3Ijs2WrSjtkP8OSCOaOAOu9QA9ijQtBzsl3JuBxFlAo8FYXU4Vh/qxBGAov34tZDhp2BrTjctvSocqhSgvvayU+++bVcU8cBdXFseBQIDAQAB';
   function bytesOf(text) { return Uint8Array.from(atob(text), function (c) { return c.charCodeAt(0); }); }
 
   function cloudManifest() {

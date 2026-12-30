@@ -455,6 +455,7 @@ public final class Convert {
         StringBuilder raw = new StringBuilder();
         String resourcePeer = chatType == QQClient.CT_GROUP ? String.valueOf(peerUin) : peerUid;
         parseElements(elements, segs, raw, chatType, resourcePeer, msgId);
+        boolean officialElement = hasOfficialElements(elements);
         // 诊断串过去无条件拼、还反复扫元素表；它没有读取方，删掉后每条消息少一次
         // 完整的 peekPlainText 与几次字符串拼接。
         String peek = "";
@@ -488,15 +489,17 @@ public final class Convert {
             ev.put("store_id", obId);
             if (msgId != 0) ev.put("qq_msg_id", msgId);
             ev.put("user_id", senderUin);
-            // 标准事件显式标记腾讯官方机器人。部分 QQ 版本只提供 openim
-            // senderUid，另一些版本只提供 2854/3889 开头的数字 UIN。
-            // 让宿主和网页截图插件都能在不猜测平台字段的情况下跳过它们。
+            // 标准事件显式标记腾讯官方机器人。识别依据同时覆盖：
+            // 1) openim/2854/3889 等已知账号段（部分 QQ 版本只提供 senderUid 或数字 UIN）；
+            // 2) 消息体本身就是官方机器人专属元素（markdown 卡片元素 14 / 内联键盘 17），
+            //    这样新分配的机器人号段（例如 40xx 段）也不会漏标，宿主与插件无需猜测平台字段。
             String officialUid = senderUid == null ? "" : senderUid.toLowerCase(Locale.ROOT);
             boolean officialBot = officialUid.startsWith("openim")
                     || officialUid.startsWith("2854")
                     || officialUid.startsWith("3889")
                     || String.valueOf(senderUin).startsWith("2854")
-                    || String.valueOf(senderUin).startsWith("3889");
+                    || String.valueOf(senderUin).startsWith("3889")
+                    || officialElement;
             if (officialBot) ev.put("user_official", true);
             ev.put("message", segs);
             ev.put("raw_message", raw.toString());
@@ -589,6 +592,21 @@ public final class Convert {
         if (n.contains("ADMIN")) return "admin";
         if (n.contains("MEMBER")) return "member";
         return "";
+    }
+
+    /** 官方机器人专属消息元素：markdown 卡片(14) 与只读内联键盘(17)。 */
+    private boolean hasOfficialElements(Object elements) {
+        if (!(elements instanceof List<?> items)) return false;
+        for (Object e : items) {
+            if (e == null) continue;
+            try {
+                int et = Ref.asInt(ref.get(e, "elementType"));
+                if (et == 14 || et == 17) return true;
+                if (ref.getOrNull(e, "markdownElement") != null
+                        || ref.getOrNull(e, "inlineKeyboardElement") != null) return true;
+            } catch (Throwable ignore) {}
+        }
+        return false;
     }
 
     /** Same field reads as QQClient.sampleRecord; used when parseElements yields nothing. */

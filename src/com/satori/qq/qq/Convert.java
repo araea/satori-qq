@@ -488,6 +488,16 @@ public final class Convert {
             ev.put("store_id", obId);
             if (msgId != 0) ev.put("qq_msg_id", msgId);
             ev.put("user_id", senderUin);
+            // 标准事件显式标记腾讯官方机器人。部分 QQ 版本只提供 openim
+            // senderUid，另一些版本只提供 2854/3889 开头的数字 UIN。
+            // 让宿主和网页截图插件都能在不猜测平台字段的情况下跳过它们。
+            String officialUid = senderUid == null ? "" : senderUid.toLowerCase(Locale.ROOT);
+            boolean officialBot = officialUid.startsWith("openim")
+                    || officialUid.startsWith("2854")
+                    || officialUid.startsWith("3889")
+                    || String.valueOf(senderUin).startsWith("2854")
+                    || String.valueOf(senderUin).startsWith("3889");
+            if (officialBot) ev.put("user_official", true);
             ev.put("message", segs);
             ev.put("raw_message", raw.toString());
             ev.put("font", 0);
